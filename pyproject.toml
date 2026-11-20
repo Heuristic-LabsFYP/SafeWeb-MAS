@@ -5,7 +5,11 @@ description = "A Safe Skill-Evolving Multi-Agent System for Autonomous Web Agent
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "openai>=1.50",
     "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "pyyaml>=6",
+    "tenacity>=9",
 ]
 
 [dependency-groups]
@@ -37,8 +41,22 @@ select = [
     "B",   # flake8-bugbear
     "UP",  # pyupgrade
     "SIM", # flake8-simplify
+    "TID", # flake8-tidy-imports (bans direct model-server access; see below)
 ]
+
+# Issue #3: agents reach models only through safeweb_mas.llm.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"openai".msg = "Use safeweb_mas.llm; only the LLM client may talk to a model server."
+"ollama".msg = "Use safeweb_mas.llm; only the LLM client may talk to a model server."
+"llama_cpp".msg = "Use safeweb_mas.llm; only the LLM client may talk to a model server."
+"vllm".msg = "Use safeweb_mas.llm; only the LLM client may talk to a model server."
+"litellm".msg = "Use safeweb_mas.llm; only the LLM client may talk to a model server."
+"transformers".msg = "Use safeweb_mas.llm; only the LLM client may load models."
+
+[tool.ruff.lint.per-file-ignores]
+"safeweb_mas/llm/**" = ["TID251"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra -m 'not live'"
+markers = ["live: needs a running local model server (skipped by default)"]

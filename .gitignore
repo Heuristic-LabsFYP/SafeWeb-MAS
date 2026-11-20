@@ -23,3 +23,8 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
+
+# SafeWeb-MAS runtime outputs
+.cache/
+runs/
+models/

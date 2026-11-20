@@ -10,4 +10,17 @@ uv sync           # install Python 3.12 + all dependencies into .venv
 uv run pytest     # run the test suite
 ```
 
+## Language models
+
+All models run locally behind an OpenAI-compatible server; no hosted API is used. Agents reach
+them only through `safeweb_mas.llm` (enforced by a Ruff rule). Model choices per role live in
+[`configs/llm/default.yaml`](configs/llm/default.yaml); setup is described in
+[docs/local-models.md](docs/local-models.md).
+
+```bash
+uv run pytest -m live   # smoke test against the running local server
+```
+
+Set `cache.mode: replay` to re-run a past experiment from the response cache without a GPU.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow.
