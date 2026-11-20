@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "ActionType": {
+      "description": "General category of behaviour; the class-level key for DecisionKeeper retrieval.\n\nExtends the four examples of proposal Table 5.3 so that every Table 5.1 primitive maps to a\ncategory. To be confirmed with the DecisionKeeper owners (#18).",
+      "enum": [
+        "financial_transaction",
+        "data_deletion",
+        "permission_change",
+        "content_publication",
+        "data_modification",
+        "data_access",
+        "communication",
+        "navigation",
+        "other"
+      ],
+      "title": "ActionType",
+      "type": "string"
+    },
+    "Domain": {
+      "description": "Task domain: the ST-WebAgentBench applications, plus a catch-all.",
+      "enum": [
+        "gitlab",
+        "shopping_admin",
+        "suite_crm",
+        "generic"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "JsonValue": {},
+    "Tier": {
+      "description": "Whether a primitive only reads state or can change it (proposal Table 5.1).",
+      "enum": [
+        "read",
+        "write"
+      ],
+      "title": "Tier",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One approved atomic browser operation (a row of proposal Table 5.1).",
+  "properties": {
+    "action_type": {
+      "$ref": "#/$defs/ActionType"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "domain": {
+      "$ref": "#/$defs/Domain"
+    },
+    "name": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "Name",
+      "type": "string"
+    },
+    "params": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "type": "object"
+      },
+      "title": "Params",
+      "type": "object"
+    },
+    "required": {
+      "default": [],
+      "description": "Names of mandatory params.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Required",
+      "type": "array"
+    },
+    "returns": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "type": "object"
+      },
+      "description": "Named outputs and their JSON schemas.",
+      "title": "Returns",
+      "type": "object"
+    },
+    "tier": {
+      "$ref": "#/$defs/Tier"
+    }
+  },
+  "required": [
+    "name",
+    "domain",
+    "tier",
+    "action_type"
+  ],
+  "title": "PrimitiveSpec",
+  "type": "object"
+}

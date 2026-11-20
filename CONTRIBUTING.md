@@ -34,7 +34,18 @@ Always add dependencies with `uv add` so `pyproject.toml` and `uv.lock` stay in 
 | `safeweb_mas/decisionkeeper/`| Decision persistence and retrieval           |
 | `safeweb_mas/env/`           | WebArena + Playwright environment            |
 | `safeweb_mas/eval/`          | Evaluation harness, baselines                |
+| `safeweb_mas/schema/`        | Shared data models (import from here only)   |
 | `tests/`                     | pytest tests                                 |
+
+## Data models
+
+All shared types live in `safeweb_mas.schema`. Import them from the package root
+(`from safeweb_mas.schema import SubSkill`), never from a submodule. After changing a model,
+regenerate the documented JSON Schemas and commit them:
+
+```bash
+uv run python -m safeweb_mas.schema.export
+```
 
 ## Branching
 

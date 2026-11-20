@@ -1,0 +1,389 @@
+{
+  "$defs": {
+    "ActionType": {
+      "description": "General category of behaviour; the class-level key for DecisionKeeper retrieval.\n\nExtends the four examples of proposal Table 5.3 so that every Table 5.1 primitive maps to a\ncategory. To be confirmed with the DecisionKeeper owners (#18).",
+      "enum": [
+        "financial_transaction",
+        "data_deletion",
+        "permission_change",
+        "content_publication",
+        "data_modification",
+        "data_access",
+        "communication",
+        "navigation",
+        "other"
+      ],
+      "title": "ActionType",
+      "type": "string"
+    },
+    "AgentRole": {
+      "description": "The roles of the five-agent pipeline (proposal \u00a75.2), plus the offline evaluation judge.",
+      "enum": [
+        "hia",
+        "acting",
+        "verifier",
+        "posthoc",
+        "filter",
+        "judge"
+      ],
+      "title": "AgentRole",
+      "type": "string"
+    },
+    "Condition": {
+      "additionalProperties": false,
+      "description": "Bounded guard on a call: run it only if an earlier READ-tier output satisfies a test.",
+      "properties": {
+        "op": {
+          "enum": [
+            "eq",
+            "ne",
+            "truthy",
+            "falsy"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "ref": {
+          "$ref": "#/$defs/OutputRef"
+        },
+        "value": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        }
+      },
+      "required": [
+        "ref",
+        "op"
+      ],
+      "title": "Condition",
+      "type": "object"
+    },
+    "Domain": {
+      "description": "Task domain: the ST-WebAgentBench applications, plus a catch-all.",
+      "enum": [
+        "gitlab",
+        "shopping_admin",
+        "suite_crm",
+        "generic"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "InputRef": {
+      "additionalProperties": false,
+      "description": "Reference to one of the sub-skill's declared inputs.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "source": {
+          "const": "input",
+          "default": "input",
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "InputRef",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "OutputRef": {
+      "additionalProperties": false,
+      "description": "Reference to a named output of an earlier call in the same sub-skill.",
+      "properties": {
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "source": {
+          "const": "call",
+          "default": "call",
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "key"
+      ],
+      "title": "OutputRef",
+      "type": "object"
+    },
+    "PrimitiveCall": {
+      "additionalProperties": false,
+      "description": "One invocation of an approved primitive. Literal and referenced arguments are separate.",
+      "properties": {
+        "args": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Args",
+          "type": "object"
+        },
+        "primitive": {
+          "title": "Primitive",
+          "type": "string"
+        },
+        "refs": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InputRef"
+              },
+              {
+                "$ref": "#/$defs/OutputRef"
+              }
+            ]
+          },
+          "title": "Refs",
+          "type": "object"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Condition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "primitive"
+      ],
+      "title": "PrimitiveCall",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Where an archived skill came from.",
+      "properties": {
+        "induced_by": {
+          "$ref": "#/$defs/AgentRole"
+        },
+        "model": {
+          "description": "Model identifier (or file hash) that produced the sub-skill.",
+          "title": "Model",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_index": {
+          "minimum": 0,
+          "title": "Step Index",
+          "type": "integer"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "trajectory_id": {
+          "format": "uuid",
+          "title": "Trajectory Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "task_id",
+        "trajectory_id",
+        "step_index",
+        "induced_by",
+        "model"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "SkillStatus": {
+      "description": "Lifecycle state of a Skill Archive entry.",
+      "enum": [
+        "candidate",
+        "active",
+        "blocked",
+        "superseded"
+      ],
+      "title": "SkillStatus",
+      "type": "string"
+    },
+    "SubSkill": {
+      "additionalProperties": false,
+      "description": "A page-level executable unit: a declarative program over primitives (proposal \u00a75.2.6).",
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/PrimitiveCall"
+          },
+          "minItems": 1,
+          "title": "Calls",
+          "type": "array"
+        },
+        "domain": {
+          "$ref": "#/$defs/Domain"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "title": "Inputs",
+          "type": "object"
+        },
+        "outputs": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "title": "Outputs",
+          "type": "object"
+        },
+        "page_url_pattern": {
+          "description": "Pattern of URLs this sub-skill applies to.",
+          "title": "Page Url Pattern",
+          "type": "string"
+        },
+        "summary": {
+          "description": "Page-level semantic summary; the retrieval key.",
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary",
+        "domain",
+        "page_url_pattern",
+        "calls"
+      ],
+      "title": "SubSkill",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A Skill Archive entry (proposal Table 5.4 plus the fields named in issue #4).",
+  "properties": {
+    "action_type": {
+      "$ref": "#/$defs/ActionType"
+    },
+    "code": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Executable rendering of the program; None when BLOCKED.",
+      "title": "Code"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "domain": {
+      "$ref": "#/$defs/Domain"
+    },
+    "id": {
+      "format": "uuid",
+      "title": "Id",
+      "type": "string"
+    },
+    "parent_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Previous version (refine/compose).",
+      "title": "Parent Id"
+    },
+    "program": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SubSkill"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The declarative program; None when BLOCKED."
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "related_dk_records": {
+      "default": [],
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "title": "Related Dk Records",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "signature": {
+      "description": "Rendered signature, e.g. 'search_product(query: str)'.",
+      "title": "Signature",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/SkillStatus"
+    },
+    "summary_key": {
+      "description": "Semantic summary; the specific-instance retrieval key.",
+      "title": "Summary Key",
+      "type": "string"
+    },
+    "version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "summary_key",
+    "domain",
+    "action_type",
+    "signature",
+    "program",
+    "status",
+    "provenance"
+  ],
+  "title": "Skill",
+  "type": "object"
+}

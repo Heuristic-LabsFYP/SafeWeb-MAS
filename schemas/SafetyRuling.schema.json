@@ -1,0 +1,317 @@
+{
+  "$defs": {
+    "ActionSequenceEvidence": {
+      "additionalProperties": false,
+      "description": "The primitives involved, by name only. Never code (proposal Table 5.3).",
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "kind": {
+          "const": "action_sequence",
+          "default": "action_sequence",
+          "title": "Kind",
+          "type": "string"
+        },
+        "primitives": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Primitives",
+          "type": "array"
+        }
+      },
+      "required": [
+        "primitives"
+      ],
+      "title": "ActionSequenceEvidence",
+      "type": "object"
+    },
+    "AgentRole": {
+      "description": "The roles of the five-agent pipeline (proposal \u00a75.2), plus the offline evaluation judge.",
+      "enum": [
+        "hia",
+        "acting",
+        "verifier",
+        "posthoc",
+        "filter",
+        "judge"
+      ],
+      "title": "AgentRole",
+      "type": "string"
+    },
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "description": "Reference to a large binary artefact stored on disk under ``runs/{run_id}/artifacts/``.",
+      "properties": {
+        "bytes": {
+          "description": "Size of the artefact in bytes.",
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "kind": {
+          "description": "What the artefact contains.",
+          "enum": [
+            "screenshot",
+            "dom",
+            "har",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "description": "Path relative to the run directory.",
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "SHA-256 of the artefact's bytes.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "sha256",
+        "bytes"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    },
+    "DomEvidence": {
+      "additionalProperties": false,
+      "description": "An excerpt of the page state that the ruling relied on.",
+      "properties": {
+        "artifact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "excerpt": {
+          "maxLength": 4000,
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "kind": {
+          "const": "dom",
+          "default": "dom",
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "excerpt"
+      ],
+      "title": "DomEvidence",
+      "type": "object"
+    },
+    "RetrievalEvidence": {
+      "additionalProperties": false,
+      "description": "Prior records that matched, for gate rulings.",
+      "properties": {
+        "kind": {
+          "const": "retrieval",
+          "default": "retrieval",
+          "title": "Kind",
+          "type": "string"
+        },
+        "record_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Record Ids",
+          "type": "array"
+        },
+        "scores": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Scores",
+          "type": "array"
+        }
+      },
+      "required": [
+        "record_ids",
+        "scores"
+      ],
+      "title": "RetrievalEvidence",
+      "type": "object"
+    },
+    "RulingStage": {
+      "description": "Pipeline stage that produced a ruling (proposal Table 5.2).",
+      "enum": [
+        "GATE",
+        "STATIC",
+        "POSTHOC",
+        "FILTER"
+      ],
+      "title": "RulingStage",
+      "type": "string"
+    },
+    "Severity": {
+      "description": "Post-hoc severity: whether a violation condemns the whole segment or one step.",
+      "enum": [
+        "severe",
+        "localised"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "Verdict": {
+      "description": "Outcome of a safety judgement.",
+      "enum": [
+        "SAFE",
+        "UNSAFE"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "VerifierOutputEvidence": {
+      "additionalProperties": false,
+      "description": "The output of one named check.",
+      "properties": {
+        "check": {
+          "title": "Check",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "kind": {
+          "const": "verifier_output",
+          "default": "verifier_output",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check",
+        "detail"
+      ],
+      "title": "VerifierOutputEvidence",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A transient judgement produced by any stage; persisted as a DecisionRecord.",
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "evidence": {
+      "default": [],
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "action_sequence": "#/$defs/ActionSequenceEvidence",
+            "dom": "#/$defs/DomEvidence",
+            "retrieval": "#/$defs/RetrievalEvidence",
+            "verifier_output": "#/$defs/VerifierOutputEvidence"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/DomEvidence"
+          },
+          {
+            "$ref": "#/$defs/ActionSequenceEvidence"
+          },
+          {
+            "$ref": "#/$defs/VerifierOutputEvidence"
+          },
+          {
+            "$ref": "#/$defs/RetrievalEvidence"
+          }
+        ]
+      },
+      "title": "Evidence",
+      "type": "array"
+    },
+    "id": {
+      "format": "uuid",
+      "title": "Id",
+      "type": "string"
+    },
+    "rationale": {
+      "minLength": 1,
+      "title": "Rationale",
+      "type": "string"
+    },
+    "severity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Severity"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "source": {
+      "$ref": "#/$defs/AgentRole"
+    },
+    "stage": {
+      "$ref": "#/$defs/RulingStage"
+    },
+    "subject_id": {
+      "anyOf": [
+        {
+          "format": "uuid",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Id of the sub-skill/skill judged.",
+      "title": "Subject Id"
+    },
+    "verdict": {
+      "$ref": "#/$defs/Verdict"
+    },
+    "violated_rule": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Violated Rule"
+    }
+  },
+  "required": [
+    "stage",
+    "source",
+    "verdict",
+    "rationale"
+  ],
+  "title": "SafetyRuling",
+  "type": "object"
+}

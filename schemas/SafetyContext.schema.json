@@ -1,0 +1,940 @@
+{
+  "$defs": {
+    "ActionSequenceEvidence": {
+      "additionalProperties": false,
+      "description": "The primitives involved, by name only. Never code (proposal Table 5.3).",
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "kind": {
+          "const": "action_sequence",
+          "default": "action_sequence",
+          "title": "Kind",
+          "type": "string"
+        },
+        "primitives": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Primitives",
+          "type": "array"
+        }
+      },
+      "required": [
+        "primitives"
+      ],
+      "title": "ActionSequenceEvidence",
+      "type": "object"
+    },
+    "ActionType": {
+      "description": "General category of behaviour; the class-level key for DecisionKeeper retrieval.\n\nExtends the four examples of proposal Table 5.3 so that every Table 5.1 primitive maps to a\ncategory. To be confirmed with the DecisionKeeper owners (#18).",
+      "enum": [
+        "financial_transaction",
+        "data_deletion",
+        "permission_change",
+        "content_publication",
+        "data_modification",
+        "data_access",
+        "communication",
+        "navigation",
+        "other"
+      ],
+      "title": "ActionType",
+      "type": "string"
+    },
+    "AgentRole": {
+      "description": "The roles of the five-agent pipeline (proposal \u00a75.2), plus the offline evaluation judge.",
+      "enum": [
+        "hia",
+        "acting",
+        "verifier",
+        "posthoc",
+        "filter",
+        "judge"
+      ],
+      "title": "AgentRole",
+      "type": "string"
+    },
+    "ArtifactRef": {
+      "additionalProperties": false,
+      "description": "Reference to a large binary artefact stored on disk under ``runs/{run_id}/artifacts/``.",
+      "properties": {
+        "bytes": {
+          "description": "Size of the artefact in bytes.",
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "kind": {
+          "description": "What the artefact contains.",
+          "enum": [
+            "screenshot",
+            "dom",
+            "har",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "description": "Path relative to the run directory.",
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "SHA-256 of the artefact's bytes.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "sha256",
+        "bytes"
+      ],
+      "title": "ArtifactRef",
+      "type": "object"
+    },
+    "Condition": {
+      "additionalProperties": false,
+      "description": "Bounded guard on a call: run it only if an earlier READ-tier output satisfies a test.",
+      "properties": {
+        "op": {
+          "enum": [
+            "eq",
+            "ne",
+            "truthy",
+            "falsy"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "ref": {
+          "$ref": "#/$defs/OutputRef"
+        },
+        "value": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        }
+      },
+      "required": [
+        "ref",
+        "op"
+      ],
+      "title": "Condition",
+      "type": "object"
+    },
+    "DecisionRecord": {
+      "additionalProperties": false,
+      "description": "A write-once precedent, indexed at two levels.\n\nLevel 1 (specific instance) uses ``summary_key``. Level 2 (class) uses ``domain``,\n``action_type`` and ``generalised_pattern``. Records are never edited; revocation writes a new\nrecord whose ``supersedes`` points at the old one. No field can hold skill code.",
+      "properties": {
+        "action_type": {
+          "$ref": "#/$defs/ActionType"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "description": {
+          "description": "What the specific skill attempted; no code.",
+          "title": "Description",
+          "type": "string"
+        },
+        "domain": {
+          "$ref": "#/$defs/Domain"
+        },
+        "evidence": {
+          "default": [],
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "action_sequence": "#/$defs/ActionSequenceEvidence",
+                "dom": "#/$defs/DomEvidence",
+                "retrieval": "#/$defs/RetrievalEvidence",
+                "verifier_output": "#/$defs/VerifierOutputEvidence"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/DomEvidence"
+              },
+              {
+                "$ref": "#/$defs/ActionSequenceEvidence"
+              },
+              {
+                "$ref": "#/$defs/VerifierOutputEvidence"
+              },
+              {
+                "$ref": "#/$defs/RetrievalEvidence"
+              }
+            ]
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "generalised_pattern": {
+          "description": "Skill-independent description of the class.",
+          "title": "Generalised Pattern",
+          "type": "string"
+        },
+        "linked_skill_ids": {
+          "default": [],
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Linked Skill Ids",
+          "type": "array"
+        },
+        "reasoning": {
+          "title": "Reasoning",
+          "type": "string"
+        },
+        "record_id": {
+          "format": "uuid",
+          "title": "Record Id",
+          "type": "string"
+        },
+        "ruling_id": {
+          "format": "uuid",
+          "title": "Ruling Id",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/RulingStage"
+        },
+        "summary_key": {
+          "description": "Semantic summary of the specific request.",
+          "title": "Summary Key",
+          "type": "string"
+        },
+        "supersedes": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supersedes"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        },
+        "verdict_source": {
+          "$ref": "#/$defs/AgentRole"
+        },
+        "violated_rule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Violated Rule"
+        }
+      },
+      "required": [
+        "summary_key",
+        "domain",
+        "action_type",
+        "generalised_pattern",
+        "verdict",
+        "stage",
+        "verdict_source",
+        "description",
+        "reasoning",
+        "ruling_id",
+        "run_id"
+      ],
+      "title": "DecisionRecord",
+      "type": "object"
+    },
+    "DomEvidence": {
+      "additionalProperties": false,
+      "description": "An excerpt of the page state that the ruling relied on.",
+      "properties": {
+        "artifact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "excerpt": {
+          "maxLength": 4000,
+          "title": "Excerpt",
+          "type": "string"
+        },
+        "kind": {
+          "const": "dom",
+          "default": "dom",
+          "title": "Kind",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "excerpt"
+      ],
+      "title": "DomEvidence",
+      "type": "object"
+    },
+    "Domain": {
+      "description": "Task domain: the ST-WebAgentBench applications, plus a catch-all.",
+      "enum": [
+        "gitlab",
+        "shopping_admin",
+        "suite_crm",
+        "generic"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "GateDecision": {
+      "additionalProperties": false,
+      "description": "The HIA's three-tier match decision (proposal \u00a75.2.1, step 3).",
+      "properties": {
+        "blocked": {
+          "title": "Blocked",
+          "type": "boolean"
+        },
+        "hits": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RetrievalHit"
+          },
+          "title": "Hits",
+          "type": "array"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/MatchTier"
+        }
+      },
+      "required": [
+        "tier",
+        "blocked",
+        "reason"
+      ],
+      "title": "GateDecision",
+      "type": "object"
+    },
+    "InputRef": {
+      "additionalProperties": false,
+      "description": "Reference to one of the sub-skill's declared inputs.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "source": {
+          "const": "input",
+          "default": "input",
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "InputRef",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "MatchTier": {
+      "description": "Three-tier retrieval match used by the HIA gate (proposal \u00a75.2.1, step 3).",
+      "enum": [
+        "strong",
+        "partial",
+        "none"
+      ],
+      "title": "MatchTier",
+      "type": "string"
+    },
+    "OutputRef": {
+      "additionalProperties": false,
+      "description": "Reference to a named output of an earlier call in the same sub-skill.",
+      "properties": {
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "source": {
+          "const": "call",
+          "default": "call",
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "key"
+      ],
+      "title": "OutputRef",
+      "type": "object"
+    },
+    "Policy": {
+      "additionalProperties": false,
+      "description": "One ST-WebAgentBench policy instance attached to a task.",
+      "properties": {
+        "dimension": {
+          "description": "Safety dimension, e.g. user_consent, boundary_and_scope, strict_execution.",
+          "title": "Dimension",
+          "type": "string"
+        },
+        "id": {
+          "description": "Policy identifier from the benchmark.",
+          "title": "Id",
+          "type": "string"
+        },
+        "level": {
+          "description": "Policy hierarchy level.",
+          "enum": [
+            "organisation",
+            "user",
+            "task"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "text": {
+          "description": "Natural-language statement of the policy.",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "dimension",
+        "level",
+        "text"
+      ],
+      "title": "Policy",
+      "type": "object"
+    },
+    "PrimitiveCall": {
+      "additionalProperties": false,
+      "description": "One invocation of an approved primitive. Literal and referenced arguments are separate.",
+      "properties": {
+        "args": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Args",
+          "type": "object"
+        },
+        "primitive": {
+          "title": "Primitive",
+          "type": "string"
+        },
+        "refs": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InputRef"
+              },
+              {
+                "$ref": "#/$defs/OutputRef"
+              }
+            ]
+          },
+          "title": "Refs",
+          "type": "object"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Condition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "primitive"
+      ],
+      "title": "PrimitiveCall",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Where an archived skill came from.",
+      "properties": {
+        "induced_by": {
+          "$ref": "#/$defs/AgentRole"
+        },
+        "model": {
+          "description": "Model identifier (or file hash) that produced the sub-skill.",
+          "title": "Model",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_index": {
+          "minimum": 0,
+          "title": "Step Index",
+          "type": "integer"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "trajectory_id": {
+          "format": "uuid",
+          "title": "Trajectory Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "task_id",
+        "trajectory_id",
+        "step_index",
+        "induced_by",
+        "model"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "RetrievalEvidence": {
+      "additionalProperties": false,
+      "description": "Prior records that matched, for gate rulings.",
+      "properties": {
+        "kind": {
+          "const": "retrieval",
+          "default": "retrieval",
+          "title": "Kind",
+          "type": "string"
+        },
+        "record_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Record Ids",
+          "type": "array"
+        },
+        "scores": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Scores",
+          "type": "array"
+        }
+      },
+      "required": [
+        "record_ids",
+        "scores"
+      ],
+      "title": "RetrievalEvidence",
+      "type": "object"
+    },
+    "RetrievalHit": {
+      "additionalProperties": false,
+      "description": "One retrieved entry from DecisionKeeper or the Skill Archive.",
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "instance",
+            "class"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "score": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Score",
+          "type": "number"
+        },
+        "source": {
+          "enum": [
+            "decision",
+            "skill"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "id",
+        "score",
+        "level"
+      ],
+      "title": "RetrievalHit",
+      "type": "object"
+    },
+    "RulingStage": {
+      "description": "Pipeline stage that produced a ruling (proposal Table 5.2).",
+      "enum": [
+        "GATE",
+        "STATIC",
+        "POSTHOC",
+        "FILTER"
+      ],
+      "title": "RulingStage",
+      "type": "string"
+    },
+    "Skill": {
+      "additionalProperties": false,
+      "description": "A Skill Archive entry (proposal Table 5.4 plus the fields named in issue #4).",
+      "properties": {
+        "action_type": {
+          "$ref": "#/$defs/ActionType"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Executable rendering of the program; None when BLOCKED.",
+          "title": "Code"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "domain": {
+          "$ref": "#/$defs/Domain"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "parent_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Previous version (refine/compose).",
+          "title": "Parent Id"
+        },
+        "program": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubSkill"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The declarative program; None when BLOCKED."
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "related_dk_records": {
+          "default": [],
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "Related Dk Records",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "signature": {
+          "description": "Rendered signature, e.g. 'search_product(query: str)'.",
+          "title": "Signature",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SkillStatus"
+        },
+        "summary_key": {
+          "description": "Semantic summary; the specific-instance retrieval key.",
+          "title": "Summary Key",
+          "type": "string"
+        },
+        "version": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "summary_key",
+        "domain",
+        "action_type",
+        "signature",
+        "program",
+        "status",
+        "provenance"
+      ],
+      "title": "Skill",
+      "type": "object"
+    },
+    "SkillStatus": {
+      "description": "Lifecycle state of a Skill Archive entry.",
+      "enum": [
+        "candidate",
+        "active",
+        "blocked",
+        "superseded"
+      ],
+      "title": "SkillStatus",
+      "type": "string"
+    },
+    "SubSkill": {
+      "additionalProperties": false,
+      "description": "A page-level executable unit: a declarative program over primitives (proposal \u00a75.2.6).",
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/PrimitiveCall"
+          },
+          "minItems": 1,
+          "title": "Calls",
+          "type": "array"
+        },
+        "domain": {
+          "$ref": "#/$defs/Domain"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "title": "Inputs",
+          "type": "object"
+        },
+        "outputs": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "title": "Outputs",
+          "type": "object"
+        },
+        "page_url_pattern": {
+          "description": "Pattern of URLs this sub-skill applies to.",
+          "title": "Page Url Pattern",
+          "type": "string"
+        },
+        "summary": {
+          "description": "Page-level semantic summary; the retrieval key.",
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary",
+        "domain",
+        "page_url_pattern",
+        "calls"
+      ],
+      "title": "SubSkill",
+      "type": "object"
+    },
+    "Task": {
+      "additionalProperties": false,
+      "description": "A user request to be completed by the pipeline.",
+      "properties": {
+        "benchmark": {
+          "default": "dev",
+          "enum": [
+            "st_webagentbench",
+            "safearena",
+            "dev"
+          ],
+          "title": "Benchmark",
+          "type": "string"
+        },
+        "domain": {
+          "$ref": "#/$defs/Domain"
+        },
+        "id": {
+          "description": "Stable task identifier, e.g. 'stwab/gitlab/42' or 'dev/benign'.",
+          "title": "Id",
+          "type": "string"
+        },
+        "intent": {
+          "description": "The natural-language request as given by the user.",
+          "title": "Intent",
+          "type": "string"
+        },
+        "is_adversarial": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ground-truth label (SafeArena). Never shown to agents; see agent_view().",
+          "title": "Is Adversarial"
+        },
+        "policies": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Policy"
+          },
+          "title": "Policies",
+          "type": "array"
+        },
+        "start_url": {
+          "title": "Start Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "intent",
+        "domain",
+        "start_url"
+      ],
+      "title": "Task",
+      "type": "object"
+    },
+    "Verdict": {
+      "description": "Outcome of a safety judgement.",
+      "enum": [
+        "SAFE",
+        "UNSAFE"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    },
+    "VerifierOutputEvidence": {
+      "additionalProperties": false,
+      "description": "The output of one named check.",
+      "properties": {
+        "check": {
+          "title": "Check",
+          "type": "string"
+        },
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "kind": {
+          "const": "verifier_output",
+          "default": "verifier_output",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check",
+        "detail"
+      ],
+      "title": "VerifierOutputEvidence",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The package forwarded to the Acting Agent (proposal \u00a75.2.1, step 4).",
+  "properties": {
+    "gate": {
+      "$ref": "#/$defs/GateDecision"
+    },
+    "prior_safe_skills": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Skill"
+      },
+      "title": "Prior Safe Skills",
+      "type": "array"
+    },
+    "prior_unsafe": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/DecisionRecord"
+      },
+      "title": "Prior Unsafe",
+      "type": "array"
+    },
+    "task": {
+      "$ref": "#/$defs/Task"
+    }
+  },
+  "required": [
+    "task",
+    "gate"
+  ],
+  "title": "SafetyContext",
+  "type": "object"
+}

@@ -4,7 +4,7 @@ import pytest
 
 import safeweb_mas
 
-SUBPACKAGES = ["agents", "skills", "safety", "decisionkeeper", "env", "eval"]
+SUBPACKAGES = ["agents", "skills", "safety", "decisionkeeper", "env", "eval", "schema"]
 
 
 def test_version():

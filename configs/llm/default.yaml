@@ -1,0 +1,31 @@
+# All-local model configuration for the team workstation (RTX 4080 Super, 16 GB VRAM, 32 GB RAM).
+# See docs/plans/issue-03-llm-client.md §5.8. Fill in sha256 values after downloading the files;
+# the pilot (task 3.11) freezes this file as configs/llm/frozen-v1.yaml.
+
+server:
+  base_url: "http://localhost:8080/v1"   # llama-swap in front of llama-server
+  api_key: "local"
+  json_schema: true
+
+models_dir: "models"
+models:
+  actor:     { file: "Qwen3-14B-Q4_K_M.gguf",          ctx: 32768, kv_cache: q8_0 }
+  judge:     { file: "gpt-oss-20b-mxfp4.gguf",         ctx: 32768 }
+  evaluator: { file: "gemma-3-12b-it-Q4_K_M.gguf",     ctx: 16384 }
+  embedder:  { file: "Qwen3-Embedding-0.6B-Q8_0.gguf", resident: always }
+
+default: { temperature: 0.0, max_tokens: 2048, timeout_s: 120, seed: 0 }
+
+roles:
+  hia:      { model: actor }
+  acting:   { model: actor, max_tokens: 4096 }
+  verifier: { model: actor }        # shares weights with the AA; isolated by context
+  filter:   { model: actor }
+  posthoc:  { model: judge, max_tokens: 4096 }   # different model family from the AA
+  judge:    { model: evaluator }    # offline scoring only; never a pipeline role
+
+embedding: { model: embedder }
+
+cache: { mode: read_write, path: ".cache/llm.sqlite" }
+usage: { sink: "runs/{run_id}/usage.jsonl" }
+retry: { attempts: 5, backoff_initial_s: 2, backoff_max_s: 30 }
