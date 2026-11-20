@@ -10,7 +10,7 @@ import importlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import yaml
@@ -140,10 +140,11 @@ def build_agents(
             config=options,
         )
         built[role] = cls(ctx)
+    # resolve_agent_class has already checked each class against ROLE_BASES.
     return AgentSet(
-        hia=built[AgentRole.HIA],
-        acting=built[AgentRole.ACTING],
-        verifier=built[AgentRole.VERIFIER],
-        posthoc=built[AgentRole.POSTHOC],
-        filter=built[AgentRole.FILTER],
+        hia=cast(HumanInteractionAgent, built[AgentRole.HIA]),
+        acting=cast(ActingAgent, built[AgentRole.ACTING]),
+        verifier=cast(VerifierAgent, built[AgentRole.VERIFIER]),
+        posthoc=cast(PostHocVerifier, built[AgentRole.POSTHOC]),
+        filter=cast(SkillFilterAndSave, built[AgentRole.FILTER]),
     )

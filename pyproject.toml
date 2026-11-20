@@ -3,6 +3,8 @@ name = "safeweb-mas"
 version = "0.1.0"
 description = "A Safe Skill-Evolving Multi-Agent System for Autonomous Web Agents with Decision Persistence"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "openai>=1.50",
@@ -17,9 +19,11 @@ safeweb = "safeweb_mas.orchestration.runner:main"
 
 [dependency-groups]
 dev = [
+    "mypy>=2.4.1",
     "pre-commit>=4.6.2",
     "pytest>=9.1.1",
     "ruff>=0.16.9",
+    "types-pyyaml>=6.0.12.20261113",
 ]
 
 [build-system]
@@ -58,6 +62,15 @@ select = [
 
 [tool.ruff.lint.per-file-ignores]
 "safeweb_mas/llm/**" = ["TID251"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["safeweb_mas"]
+plugins = ["pydantic.mypy"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+# Role base classes are abstract; mapping roles to them is intentional (mypy issue #4717).
+disable_error_code = ["type-abstract"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
