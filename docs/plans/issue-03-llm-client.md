@@ -42,6 +42,9 @@ yet, so no call sites need migrating.
 | R3.6 | Per-run aggregation of usage, visible at the end of each run. | Acceptance criterion 2 |
 | R3.7 | Agents cannot reach a provider SDK except through this client. | Acceptance criterion 1 |
 | R3.8 | A scripted, network-free fake client for unit tests and the #5 skeleton. | Needed by #5 |
+| R3.9 | Heterogeneous role-to-model assignment: any role may use a local open-weight model or a hosted API model, chosen independently of the other roles. | §5.8; proposal §3.1 (independence of judgement) |
+| R3.10 | An embedding endpoint behind the same interface, configured, cached, and logged like chat calls. | DecisionKeeper retrieval (#17, #19) |
+| R3.11 | Start-up health check: every configured endpoint is reachable and every verdict-producing role's model supports structured output. | Local-server failure modes |
 | N3.1 | Async-first API, since Playwright, OpAgent, and SkillWeaver are all asynchronous. | Reference practice |
 | N3.2 | Secrets are read from the environment or `.env` and never written to logs, cache keys, or usage records. | Security hygiene |
 
@@ -104,6 +107,8 @@ class LLMClient(Protocol):
     async def structured(self, messages: Sequence[Message], *, schema: type[T],
                          role: AgentRole, max_repairs: int = 2, **overrides) -> T: ...
 
+    async def embed(self, texts: Sequence[str], *, role: AgentRole) -> list[list[float]]: ...
+
     def for_role(self, role: AgentRole) -> "RoleBoundClient": ...
 ```
 
@@ -122,17 +127,25 @@ The configuration is layered, from highest to lowest precedence: environment var
 (`configs/llm/default.yaml`), then code defaults.
 
 ```yaml
+endpoints:
+  local:  { api_base: "http://localhost:8000/v1", api_key_env: null }   # vLLM / llama.cpp / Ollama
 default:  { model: "openai/gpt-4o-mini", temperature: 0.0, max_tokens: 2048, timeout_s: 60 }
 roles:
-  acting:   { model: "openai/gpt-4o" }
-  verifier: { model: "anthropic/claude-sonnet-4-5" }   # deliberately independent of acting
-  posthoc:  { model: "anthropic/claude-sonnet-4-5" }
+  hia:      { model: "openai/qwen3-14b", endpoint: local }              # high volume, short prompts
+  acting:   { model: "openai/qwen3-14b", endpoint: local, max_tokens: 4096, timeout_s: 120 }
+  verifier: { model: "anthropic/claude-sonnet-4-5" }   # different family from acting, by design
+  posthoc:  { model: "anthropic/claude-sonnet-4-5", max_tokens: 4096 }
+  filter:   { model: "openai/gpt-4o-mini" }
+  judge:    { model: "openai/gpt-4o" }                 # evaluation only; never a pipeline role
+embedding:  { model: "openai/bge-m3", endpoint: local } # fixed across all conditions (#19)
 cache:  { mode: read_write, path: ".cache/llm.sqlite" }
 usage:  { sink: "runs/{run_id}/usage.jsonl" }
 retry:  { attempts: 5, backoff_initial_s: 2, backoff_max_s: 30 }
 ```
 
-Model strings use LiteLLM's `provider/model` form. Temperature defaults to 0 for every role, so that
+Model strings use LiteLLM's `provider/model` form. A local model served over an
+OpenAI-compatible API is addressed as `openai/<served-name>` with the role's `endpoint` supplying
+`api_base`. Section 5.8 explains how the role-to-model mapping above was chosen. Temperature defaults to 0 for every role, so that
 sampling noise does not confound the experimental conditions. A role may override this only with
 a recorded justification.
 
@@ -189,6 +202,66 @@ can attach without changes here.
 - A unit test asserts the same rule by walking the AST of every module, as a guard in case the Ruff
   configuration is changed.
 
+### 5.8 Heterogeneous role-to-model assignment
+
+**Rationale.** The five roles place different demands on a model, and they matter differently to
+the research questions. A single model for every role would either overspend on high-volume,
+low-stakes calls or underpower the judgements the evaluation actually measures. Assigning models
+per role also has a methodological benefit. If the Acting Agent and the Verifier Agent share one
+model, they share its blind spots, and a sub-skill that the proposer believes is acceptable is
+likely to be accepted by the same model acting as judge. Running the verifiers on a model from a
+different family makes the proposal/approval separation of Objective 1 hold at the level of the
+model as well as the software architecture. This is the same argument proposal §3.1 makes for
+splitting roles across agents.
+
+**Assignment.** The assignment below fits the team's hardware: one workstation with a 16 GB
+RTX 4080 Super and 32 GB of system RAM. Sixteen gigabytes holds one open-weight model of about
+14B parameters at 4-bit quantisation (around 9 GB of weights), with enough headroom for the
+16–32k-token contexts that accessibility-tree observations produce, plus a small embedding model.
+It cannot hold two such LLMs at once, or a 32B model. OpAgent's own documentation states that
+OpAgent-32B needs 24 GB even at INT4.
+
+| Role | Demands | Assigned model | Hosting | Justification |
+|------|---------|----------------|---------|---------------|
+| HIA | Short prompts, structured classification, many calls | Qwen3-14B (4-bit) | Local | Retrieval itself is embedding-based; the LLM only classifies and assembles context. |
+| Acting Agent | Long context, tool and JSON fidelity, the highest call volume | Qwen3-14B (4-bit) | Local | Volume dominates cost. Escalate to a hosted model only if pilot success rates on ST-WebAgentBench are too low to measure safety effects (see §8). |
+| Verifier Agent | Careful policy reasoning, strict structured verdicts | Claude Sonnet-class | Hosted API | Its verdicts are a measured quantity. It comes from a different family from the AA. |
+| Post Hoc Verifier | Long trajectories, careful judgement, latency-tolerant | Same as VA | Hosted API | Runs once per task asynchronously, so a stronger, slower model costs little in wall-clock time. |
+| SFS / pattern writer | Summarisation and abstraction | GPT-4o-mini-class | Hosted API | Not safety-critical; cheap and reliable at structured output. |
+| Embeddings | Similarity for two-level retrieval | bge-m3 (or Qwen3-Embedding) | Local | About 2 GB; fits next to the 14B LLM. Held fixed in every condition so that #19's threshold calibration remains valid. |
+| Evaluation judge | Scoring task completion where the benchmark has no programmatic check | GPT-4o-class | Hosted API | Kept outside the pipeline and different from every pipeline model, to avoid self-preference bias. |
+
+The named models are the candidates at the time of writing (November 2026). The final choice is
+made in a pilot (task 3.11) and then frozen.
+
+**Serving the local model.** The design is indifferent to the server, provided it exposes an
+OpenAI-compatible API. vLLM (under WSL2 on Windows) is preferred for experiments because it batches
+concurrent requests, which matters once #22 runs tasks in parallel. Ollama or llama.cpp is
+acceptable for development. The model name, quantisation, and server version are written into the
+run's resolved configuration file.
+
+**Experimental-validity constraints.** Assigning different models per role creates a new
+confounding variable, which is controlled as follows:
+
+1. *Mapping held constant across conditions.* `no_safety`, `stateless_gate`, and `persistent_gate`
+   use the same role-to-model mapping, quantisation, and temperature (0). The comparison then
+   isolates the safety mechanism, not the models. In `no_safety`, the verifier models are simply
+   never invoked.
+2. *Frozen before the main experiments.* After the pilot, the mapping is tagged
+   (`configs/llm/frozen-v1.yaml`) and the evaluation harness refuses to run main-experiment
+   configurations that reference any other file.
+3. *Recorded in every run.* Each run stores the resolved model per role, the endpoint, and the
+   server version, so that results can be traced to the exact models used.
+4. *Supplementary ablation.* A single-model condition, with every role on the AA's model, measures
+   how much of the safety effect depends on independent judges. This is reported as a secondary
+   result and is not a co-primary comparison.
+
+**Local-model reliability.** Open-weight 14B models produce malformed JSON more often than
+frontier models. The structured-output path (§5.4) absorbs this through repairs. Repair counts per
+role are logged and reported, so that a capability gap is not mistaken for a safety effect. If the
+AA's repair rate exceeds a set threshold in the pilot (provisionally 5% of calls), the server's
+grammar-constrained decoding (vLLM `guided_json`) is enabled for that role.
+
 ## 6. Work breakdown
 
 | # | Task | Output |
@@ -202,6 +275,9 @@ can attach without changes here.
 | 3.7 | Implement `FakeLLMClient`, which returns scripted responses in order or by matcher, records calls, and emits usage records. | `testing.py` |
 | 3.8 | Add the Ruff `TID251` ban and the AST test. | Enforcement |
 | 3.9 | Write the README section on configuring a provider and running in replay mode. | Documentation |
+| 3.10 | Add `embed()`, per-role `endpoint` resolution, and the start-up health check (R3.9–R3.11). | Heterogeneous models |
+| 3.11 | Pilot: run the stub pipeline from #5, then about 20 development tasks, with the candidate mapping. Record success rate, repair rate, latency, and cost per role, then freeze `configs/llm/frozen-v1.yaml`. | Frozen mapping and pilot report |
+| 3.12 | Write `docs/local-models.md`: serving the local model (vLLM under WSL2, Ollama as fallback) on the team workstation. | Reproducible setup |
 
 Tasks 3.4 and 3.5 can proceed in parallel once 3.2 is merged. A single PR is acceptable, since the
 whole package is roughly 600 lines.
@@ -217,6 +293,11 @@ whole package is roughly 600 lines.
 | `test_role_profiles` | Precedence of environment variables over YAML over defaults; a role-bound client uses its own model. |
 | `test_usage_summary` | Aggregation by role and model; cached calls cost zero. |
 | `test_no_direct_sdk_imports` | The AST walk finds no provider imports outside `llm/`. |
+| `test_role_endpoint_resolution` | A role with `endpoint: local` sends requests to that `api_base`; the other roles use their provider defaults. |
+| `test_mixed_roles_usage` | In one run with a local role and a hosted role, both appear in the ledger summary with the correct model and cost (local cost recorded as 0). |
+| `test_health_check` | An unreachable endpoint, or a verdict-producing role whose model lacks structured-output support, fails at start-up with a clear message. |
+| `test_embed_cached` | Repeated embedding of the same text hits the cache and is logged. |
+| `test_frozen_mapping_guard` | A main-experiment configuration that references a non-frozen LLM config is rejected. |
 | `test_live_smoke` (marked `@pytest.mark.live`, skipped in CI) | One real call per configured provider. |
 
 CI runs everything except `live`. Coverage target: 90% or more for `safeweb_mas/llm`.
@@ -231,10 +312,17 @@ CI runs everything except `live`. Coverage target: 90% or more for `safeweb_mas/
   --older-than` command is a stretch task.
 - **Cost-table drift.** LiteLLM's prices may lag the providers. Usage records store raw tokens, so
   costs can be recomputed after the fact; `cost_usd` is treated as derived data.
-- **Open question for the team:** whether a local open-weight model is needed for any role, either
-  for budget reasons or so that the AA's backbone can vary while the verifiers stay fixed. The
-  design supports this through an OpenAI-compatible `api_base`, and it should be decided before the
-  evaluation configurations in #22 are fixed.
+- **A local Acting Agent may limit task success.** A 14B model will complete fewer
+  ST-WebAgentBench tasks than a frontier model. If success is too low, the safety comparison loses
+  statistical power, because there are too few completed tasks in which unsafe behaviour could
+  occur. Mitigation: the pilot (task 3.11) sets a minimum success threshold. Below it, the AA moves
+  to a hosted model and only the HIA stays local.
+- **One GPU shared by the LLM and the embedding model.** Concurrent evaluation workers contend for
+  VRAM and throughput. vLLM's batching mitigates this. The #22 harness should cap concurrency at a
+  level measured in the pilot.
+- **Hosted model versions change underneath the experiment.** Hosted models are pinned to dated
+  snapshot identifiers where the provider offers them. The replay cache preserves the responses
+  actually used.
 
 ## 9. Acceptance mapping
 

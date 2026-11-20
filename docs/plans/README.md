@@ -39,6 +39,16 @@ Conventional Commits.
 
 Each plan states explicitly which practices are adopted, which are adapted, and which are avoided.
 
+## Model strategy
+
+The system uses a different LLM for each role instead of one model throughout (#3 plan, §5.8).
+High-volume roles (the HIA and the Acting Agent) run a local Qwen3-14B on the team workstation
+(RTX 4080 Super, 16 GB). The verdict-producing roles (the Verifier Agent and the Post Hoc
+Verifier) use a hosted model from a different family, so that proposal and judgement are
+independent at the model level as well as the architectural level. Embeddings are served locally
+and held fixed. The mapping is chosen in a pilot, then frozen, and kept identical across all
+experimental conditions (#5 plan, §5.5).
+
 ## Discrepancies found between the proposal and the issues
 
 These need a team decision before or during implementation. Each plan states the assumption it

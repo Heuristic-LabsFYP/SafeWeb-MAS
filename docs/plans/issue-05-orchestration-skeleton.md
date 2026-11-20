@@ -233,7 +233,16 @@ that trajectory.
 
 Conditions are declared in `configs/conditions/*.yaml`. The resolved condition is written into the
 run directory and becomes part of the #3 cache namespace, so responses are never shared across
-conditions by accident. Additional ablations, such as "DecisionKeeper without class-level matching"
+conditions by accident.
+
+**The model mapping is not a condition variable.** Each role uses a different model (#3 plan,
+§5.8): local Qwen3-14B for the HIA and AA, and a hosted model from a different family for the VA
+and PHV. That role-to-model mapping is identical in all three conditions, so that the only
+difference between conditions is the safety mechanism. The runner loads the frozen LLM
+configuration independently of the condition file and rejects a condition file that tries to
+override a role's model. The one deliberate exception is the supplementary `single_model` ablation,
+in which every role uses the AA's model to measure the contribution of independent judges. It is
+declared as its own condition and reported separately from the co-primary comparison. Additional ablations, such as "DecisionKeeper without class-level matching"
 for RQ3, are added as new rows without touching the pipeline.
 
 ### 5.6 Replaceability
@@ -337,6 +346,10 @@ against the interfaces early.
   `pipeline.py`.
 - `test_run_dir_contents`: the runner writes every file listed in §5.8, and `summary.json` matches
   the ledger.
+- `test_condition_cannot_override_models`: a condition file that sets a role's model is rejected;
+  `config.resolved.yaml` records the same per-role models under every co-primary condition.
+- `test_role_bound_clients_distinct`: in a mixed configuration, the AA's context holds the local
+  model client and the VA's holds the hosted one. No agent can reach another role's client.
 
 ## 8. Risks and open questions
 
