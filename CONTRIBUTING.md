@@ -18,6 +18,7 @@ Common commands:
 | Run tests       | `uv run pytest`            |
 | Lint            | `uv run ruff check .`      |
 | Format          | `uv run ruff format .`     |
+| Type check      | `uv run mypy`              |
 | All hooks       | `uv run pre-commit run --all-files` |
 | Add a dependency     | `uv add <package>`         |
 | Add a dev dependency | `uv add --dev <package>`   |

@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml
 from pydantic import BaseModel
@@ -202,7 +202,7 @@ def fingerprint(run: RunRecord) -> dict[str, Any]:
                     r.get("violated_rule"),
                 ]
                 for e in posthoc
-                for r in e.payload.get("rulings", [])
+                for r in cast(list[dict[str, Any]], e.payload.get("rulings", []))
             ]
         episodes.append(entry)
     return {

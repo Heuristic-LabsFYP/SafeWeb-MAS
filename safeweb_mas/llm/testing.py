@@ -26,8 +26,8 @@ from .config import (
 from .types import RawResponse
 from .usage import UsageLedger
 
-Scripted = str | BaseModel | dict[str, Any] | Exception | RawResponse
-Responder = Callable[[dict[str, Any]], Scripted]
+type Scripted = str | BaseModel | dict[str, Any] | Exception | RawResponse
+type Responder = Callable[[dict[str, Any]], Scripted]
 
 
 def fake_config(**overrides: Any) -> LLMConfig:

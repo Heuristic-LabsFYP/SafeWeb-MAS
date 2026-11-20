@@ -167,7 +167,7 @@ class Pipeline:
             steps, outcome, answer = await self._act(task, ctx, board)
         except Exception:  # an agent or the environment crashed: record, do not propagate
             log.exception("acting phase failed for task %s", task.id)
-            steps, outcome, answer = (), "error", None
+            steps, outcome, answer = [], "error", None
 
         traj = Trajectory(
             run_id=self.run_id,
@@ -351,7 +351,8 @@ class Pipeline:
         by_id = {s.subskill.id: s.subskill for s in executed}
         for r in rulings:
             if r.verdict is Verdict.UNSAFE:
-                self._record(r, task, by_id.get(r.subject_id))  # POSTHOC block
+                sub = by_id.get(r.subject_id) if r.subject_id is not None else None
+                self._record(r, task, sub)  # POSTHOC block
             else:
                 self.rulings.append(r)
         skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
