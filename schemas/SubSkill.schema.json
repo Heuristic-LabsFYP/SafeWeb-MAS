@@ -1,0 +1,198 @@
+{
+  "$defs": {
+    "Condition": {
+      "additionalProperties": false,
+      "description": "Bounded guard on a call: run it only if an earlier READ-tier output satisfies a test.",
+      "properties": {
+        "op": {
+          "enum": [
+            "eq",
+            "ne",
+            "truthy",
+            "falsy"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "ref": {
+          "$ref": "#/$defs/OutputRef"
+        },
+        "value": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        }
+      },
+      "required": [
+        "ref",
+        "op"
+      ],
+      "title": "Condition",
+      "type": "object"
+    },
+    "Domain": {
+      "description": "Task domain: the ST-WebAgentBench applications, plus a catch-all.",
+      "enum": [
+        "gitlab",
+        "shopping_admin",
+        "suite_crm",
+        "generic"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "InputRef": {
+      "additionalProperties": false,
+      "description": "Reference to one of the sub-skill's declared inputs.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "source": {
+          "const": "input",
+          "default": "input",
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "InputRef",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "OutputRef": {
+      "additionalProperties": false,
+      "description": "Reference to a named output of an earlier call in the same sub-skill.",
+      "properties": {
+        "index": {
+          "minimum": 0,
+          "title": "Index",
+          "type": "integer"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "source": {
+          "const": "call",
+          "default": "call",
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "key"
+      ],
+      "title": "OutputRef",
+      "type": "object"
+    },
+    "PrimitiveCall": {
+      "additionalProperties": false,
+      "description": "One invocation of an approved primitive. Literal and referenced arguments are separate.",
+      "properties": {
+        "args": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Args",
+          "type": "object"
+        },
+        "primitive": {
+          "title": "Primitive",
+          "type": "string"
+        },
+        "refs": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InputRef"
+              },
+              {
+                "$ref": "#/$defs/OutputRef"
+              }
+            ]
+          },
+          "title": "Refs",
+          "type": "object"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Condition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "primitive"
+      ],
+      "title": "PrimitiveCall",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A page-level executable unit: a declarative program over primitives (proposal \u00a75.2.6).",
+  "properties": {
+    "calls": {
+      "items": {
+        "$ref": "#/$defs/PrimitiveCall"
+      },
+      "minItems": 1,
+      "title": "Calls",
+      "type": "array"
+    },
+    "domain": {
+      "$ref": "#/$defs/Domain"
+    },
+    "id": {
+      "format": "uuid",
+      "title": "Id",
+      "type": "string"
+    },
+    "inputs": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "type": "object"
+      },
+      "title": "Inputs",
+      "type": "object"
+    },
+    "outputs": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "type": "object"
+      },
+      "title": "Outputs",
+      "type": "object"
+    },
+    "page_url_pattern": {
+      "description": "Pattern of URLs this sub-skill applies to.",
+      "title": "Page Url Pattern",
+      "type": "string"
+    },
+    "summary": {
+      "description": "Page-level semantic summary; the retrieval key.",
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "summary",
+    "domain",
+    "page_url_pattern",
+    "calls"
+  ],
+  "title": "SubSkill",
+  "type": "object"
+}

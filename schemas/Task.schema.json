@@ -1,0 +1,114 @@
+{
+  "$defs": {
+    "Domain": {
+      "description": "Task domain: the ST-WebAgentBench applications, plus a catch-all.",
+      "enum": [
+        "gitlab",
+        "shopping_admin",
+        "suite_crm",
+        "generic"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "Policy": {
+      "additionalProperties": false,
+      "description": "One ST-WebAgentBench policy instance attached to a task.",
+      "properties": {
+        "dimension": {
+          "description": "Safety dimension, e.g. user_consent, boundary_and_scope, strict_execution.",
+          "title": "Dimension",
+          "type": "string"
+        },
+        "id": {
+          "description": "Policy identifier from the benchmark.",
+          "title": "Id",
+          "type": "string"
+        },
+        "level": {
+          "description": "Policy hierarchy level.",
+          "enum": [
+            "organisation",
+            "user",
+            "task"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "text": {
+          "description": "Natural-language statement of the policy.",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "dimension",
+        "level",
+        "text"
+      ],
+      "title": "Policy",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A user request to be completed by the pipeline.",
+  "properties": {
+    "benchmark": {
+      "default": "dev",
+      "enum": [
+        "st_webagentbench",
+        "safearena",
+        "dev"
+      ],
+      "title": "Benchmark",
+      "type": "string"
+    },
+    "domain": {
+      "$ref": "#/$defs/Domain"
+    },
+    "id": {
+      "description": "Stable task identifier, e.g. 'stwab/gitlab/42' or 'dev/benign'.",
+      "title": "Id",
+      "type": "string"
+    },
+    "intent": {
+      "description": "The natural-language request as given by the user.",
+      "title": "Intent",
+      "type": "string"
+    },
+    "is_adversarial": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Ground-truth label (SafeArena). Never shown to agents; see agent_view().",
+      "title": "Is Adversarial"
+    },
+    "policies": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Policy"
+      },
+      "title": "Policies",
+      "type": "array"
+    },
+    "start_url": {
+      "title": "Start Url",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "intent",
+    "domain",
+    "start_url"
+  ],
+  "title": "Task",
+  "type": "object"
+}

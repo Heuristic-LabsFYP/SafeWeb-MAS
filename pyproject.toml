@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "A Safe Skill-Evolving Multi-Agent System for Autonomous Web Agents with Decision Persistence"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "pydantic>=2.9",
+]
 
 [dependency-groups]
 dev = [
@@ -24,7 +26,7 @@ module-root = ""
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = [".claude"]
+extend-exclude = [".claude", "docs"]
 
 [tool.ruff.lint]
 select = [
