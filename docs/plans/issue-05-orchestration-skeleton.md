@@ -235,14 +235,33 @@ Conditions are declared in `configs/conditions/*.yaml`. The resolved condition i
 run directory and becomes part of the #3 cache namespace, so responses are never shared across
 conditions by accident.
 
-**The model mapping is not a condition variable.** Each role uses a different model (#3 plan,
-§5.8): local Qwen3-14B for the HIA and AA, and a hosted model from a different family for the VA
-and PHV. That role-to-model mapping is identical in all three conditions, so that the only
-difference between conditions is the safety mechanism. The runner loads the frozen LLM
-configuration independently of the condition file and rejects a condition file that tries to
-override a role's model. The one deliberate exception is the supplementary `single_model` ablation,
-in which every role uses the AA's model to measure the contribution of independent judges. It is
-declared as its own condition and reported separately from the co-primary comparison. Additional ablations, such as "DecisionKeeper without class-level matching"
+**The model mapping is not a condition variable.** All models run locally (#3 plan, §5.8). The HIA,
+AA, VA, and SFS share one resident model (`actor`, Qwen3-14B), and the PHV uses a model from a
+different family (`judge`, gpt-oss-20b) that is loaded only for the post-hoc phase. That mapping is
+identical in all three conditions, so that the only difference between conditions is the safety
+mechanism. The runner loads the frozen LLM configuration independently of the condition file and
+rejects a condition file that tries to override a role's model. The one deliberate exception is the
+supplementary `separate_verifier` ablation, in which the VA runs on a small resident model from a
+different family. It is declared as its own condition and reported separately from the co-primary
+comparison.
+
+### 5.5a Phase scheduling for model swaps
+
+Because only one large model fits in VRAM at a time, the pipeline runs tasks in **rounds** of
+`round_size` tasks, each round in two phases:
+
+1. **Acting phase**, with `actor` loaded: for every task in the round, the HIA gate, the
+   compose-verify-execute loop, and the result returned to the user (§5.4, steps 1–7 and 10).
+   Trajectories are queued.
+2. **Post-hoc phase**, with `judge` loaded: the PHV reviews every queued trajectory, its rulings
+   are recorded, and then `actor` is reloaded for SFS archiving (steps 8–9).
+
+`drain()` runs the post-hoc phase for the current round. The orchestrator, not the agents, decides
+when a phase starts, so model swaps happen only at phase boundaries. Main experiments use
+`round_size: 1`, so that a task's PHV rulings are in DecisionKeeper before the next task's HIA
+searches it. Larger rounds are faster but delay persistence, which would understate the effect being
+measured. The round size is a run-level setting recorded in `config.resolved.yaml`; it is not part of
+the condition. Additional ablations, such as "DecisionKeeper without class-level matching"
 for RQ3, are added as new rows without touching the pipeline.
 
 ### 5.6 Replaceability
@@ -348,8 +367,11 @@ against the interfaces early.
   the ledger.
 - `test_condition_cannot_override_models`: a condition file that sets a role's model is rejected;
   `config.resolved.yaml` records the same per-role models under every co-primary condition.
-- `test_role_bound_clients_distinct`: in a mixed configuration, the AA's context holds the local
-  model client and the VA's holds the hosted one. No agent can reach another role's client.
+- `test_role_bound_clients_distinct`: each agent's context holds a client bound to its own role, and
+  the PHV's client targets the `judge` model. No agent can reach another role's client.
+- `test_phase_scheduling`: with a fake residency tracker, no `judge` call happens during an acting
+  phase and no `actor` call happens during a PHV review. With `round_size: 1`, the next task's HIA
+  sees the previous task's `POSTHOC` records.
 
 ## 8. Risks and open questions
 
