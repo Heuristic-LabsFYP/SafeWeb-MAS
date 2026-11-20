@@ -35,6 +35,7 @@ Always add dependencies with `uv add` so `pyproject.toml` and `uv.lock` stay in 
 | `safeweb_mas/env/`           | WebArena + Playwright environment            |
 | `safeweb_mas/eval/`          | Evaluation harness, baselines                |
 | `safeweb_mas/schema/`        | Shared data models (import from here only)   |
+| `safeweb_mas/tracing/`       | Run traces, results layout, run loader       |
 | `tests/`                     | pytest tests                                 |
 
 ## Data models

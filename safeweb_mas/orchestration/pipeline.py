@@ -16,6 +16,7 @@ import logging
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from safeweb_mas.agents.acting import ActInput
@@ -49,6 +50,9 @@ from safeweb_mas.schema import (
 from safeweb_mas.skills.archive import SkillArchive
 from safeweb_mas.skills.filter_save import FilterInput
 
+if TYPE_CHECKING:
+    from safeweb_mas.tracing.tracer import Tracer
+
 from .blackboard import Blackboard, DecisionBatch, RulingBatch, SkillBatch, Slot
 from .conditions import ConditionFlags, RunSettings
 
@@ -58,8 +62,9 @@ log = logging.getLogger("safeweb_mas.pipeline")
 @dataclass
 class _Pending:
     task: Task
-    trajectory: Trajectory
+    trajectory: Trajectory | None  # None when blocked at the gate
     board: Blackboard
+    result: TaskResult
 
 
 @dataclass
@@ -88,6 +93,7 @@ class Pipeline:
         settings: RunSettings | None = None,
         run_id: UUID,
         record_builder: RecordBuilder | None = None,
+        tracer: Tracer | None = None,
     ) -> None:
         self.agents = agents
         self.env = env
@@ -106,6 +112,8 @@ class Pipeline:
         self.archived: list[Skill] = []
         self.stats = PipelineStats()
         self._pending: list[_Pending] = []
+        self.tracer = tracer
+        self._episode = 0
 
     # -- public API ---------------------------------------------------------------------------
 
@@ -127,7 +135,11 @@ class Pipeline:
     async def run_task(self, task: Task) -> TaskResult:
         """Acting phase for one task. Returns before post-hoc review (proposal §5.2.1 step 10)."""
         self.stats.tasks += 1
-        board = self.board = Blackboard(task.id)
+        episode, self._episode = self._episode, self._episode + 1
+        listeners = [self.tracer.on_board] if self.tracer else []
+        if self.tracer:
+            self.tracer.start_episode(episode, task)
+        board = self.board = Blackboard(task.id, episode=episode, listeners=listeners)
         self.boards.append(board)
         board.post("orchestrator", Slot.TASK, task)
         started = utcnow()
@@ -139,7 +151,9 @@ class Pipeline:
             self.stats.gate_blocks += 1
             self._record(self._gate_ruling(gate), task, None)
             await self.writer.flush()
-            return self._finish(board, task, "blocked_at_gate", reason=gate.reason)
+            result = self._finish(board, task, "blocked_at_gate", reason=gate.reason)
+            self._pending.append(_Pending(task, None, board, result))
+            return result
 
         # Step 4: safety context.
         if self.flags.context_enabled:
@@ -166,9 +180,12 @@ class Pipeline:
         )
         board.post("orchestrator", Slot.TRAJECTORY, traj)
         self.trajectories.append(traj)
-        self._pending.append(_Pending(task, traj, board))  # step 7: queued for post-hoc
         await self.writer.flush()  # STATIC records visible to the next task's gate
-        return self._finish(board, task, outcome, answer=answer, trajectory=traj)
+        result = self._finish(board, task, outcome, answer=answer, trajectory=traj)
+        self._pending.append(_Pending(task, traj, board, result))  # step 7: queued for post-hoc
+        if self.tracer:
+            self.tracer.phase(episode, "acting_done")
+        return result
 
     async def drain(self) -> None:
         """Post-hoc phase (steps 8–9) for every queued trajectory, then flush DecisionKeeper."""
@@ -177,9 +194,19 @@ class Pipeline:
             self.stats.rounds += 1
         for item in pending:
             self.board = item.board
-            await self._post_hoc(item.task, item.trajectory, item.board)
+            ep = item.board.episode
+            if self.tracer:
+                self.tracer.activate(ep)
+                self.tracer.phase(ep, "posthoc")
+            if item.trajectory is not None:
+                await self._post_hoc(item.task, item.trajectory, item.board)
+            await self.writer.flush()
+            if self.tracer:
+                self.tracer.end_episode(ep, item.result)
         await self.writer.flush()
         self.board = None
+        if self.tracer:
+            self.tracer.activate(None)
 
     async def close(self) -> None:
         await self.drain()

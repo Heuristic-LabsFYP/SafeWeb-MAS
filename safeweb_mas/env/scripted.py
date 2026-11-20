@@ -222,6 +222,13 @@ class ScriptedEnv:
     def get_task(self, task_id: str) -> Task:
         return self.tasks[task_id].task
 
+    def list_tasks(self, benchmark: str | None = None) -> list[str]:
+        return [
+            tid
+            for tid, s in self.tasks.items()
+            if benchmark is None or s.task.benchmark == benchmark
+        ]
+
     def playbook(self) -> dict[tuple[str, str], ScriptedPage]:
         """(task id, URL) → page script, for the stub Acting Agent. Keyed by task as well as URL
         because different tasks can visit the same page."""

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar, runtime_checkable
 from uuid import UUID
 
@@ -20,6 +21,18 @@ from .types import Completion, Message, RawResponse, Usage
 from .usage import UsageLedger, UsageRecord
 
 T = TypeVar("T", bound=BaseModel)
+
+
+@dataclass(frozen=True)
+class LLMCall:
+    """One chat call as seen by tracing hooks: what the role was asked and what it answered."""
+
+    role: AgentRole
+    purpose: str | None
+    messages: list[dict[str, Any]]
+    response: str
+    schema_name: str | None
+    usage: UsageRecord
 
 
 class TransientError(RuntimeError):
@@ -164,8 +177,13 @@ class LocalLLMClient:
         self.ledger = ledger
         self.cache = cache or ResponseCache(config.cache.path, config.cache.mode)
         self.residency = residency or ModelResidency(config.always_resident())
+        self._call_hooks: list[Callable[[LLMCall], None]] = []
 
     # -- public API ---------------------------------------------------------------------------
+
+    def on_call(self, hook: Callable[[LLMCall], None]) -> None:
+        """Register a callback receiving every chat call's messages and response (tracing, #6)."""
+        self._call_hooks.append(hook)
 
     def for_role(self, role: AgentRole) -> RoleBoundClient:
         self.config.resolve(role)  # fail fast on an unconfigured role
@@ -290,7 +308,7 @@ class LocalLLMClient:
                 usage=Usage(input_tokens=hit["input_tokens"], output_tokens=hit["output_tokens"]),
                 cached=True,
             )
-            self._record(
+            rec = self._record(
                 profile.role,
                 profile.served_name,
                 profile.model_sha256,
@@ -300,6 +318,7 @@ class LocalLLMClient:
                 repair_attempt=repair_attempt,
                 purpose=purpose,
             )
+            self._emit(profile.role, purpose, wire_messages, comp.text, schema, rec)
             return comp
 
         request: dict[str, Any] = {
@@ -333,7 +352,7 @@ class LocalLLMClient:
                 "output_tokens": raw.output_tokens,
             },
         )
-        self._record(
+        rec = self._record(
             profile.role,
             profile.served_name,
             profile.model_sha256,
@@ -347,6 +366,7 @@ class LocalLLMClient:
             repair_attempt=repair_attempt,
             purpose=purpose,
         )
+        self._emit(profile.role, purpose, wire_messages, raw.text, schema, rec)
         return Completion(
             text=raw.text,
             model=profile.served_name,
@@ -358,10 +378,32 @@ class LocalLLMClient:
             swapped=swapped,
         )
 
-    def _record(self, role: AgentRole, model: str, sha: str | None, **fields: Any) -> None:
-        self.ledger.record(
-            UsageRecord(run_id=self.run_id, role=role, model=model, model_sha256=sha, **fields)
+    def _record(self, role: AgentRole, model: str, sha: str | None, **fields: Any) -> UsageRecord:
+        rec = UsageRecord(run_id=self.run_id, role=role, model=model, model_sha256=sha, **fields)
+        self.ledger.record(rec)
+        return rec
+
+    def _emit(
+        self,
+        role: AgentRole,
+        purpose: str | None,
+        messages: list[dict[str, Any]],
+        response: str,
+        schema: type[BaseModel] | None,
+        usage: UsageRecord,
+    ) -> None:
+        if not self._call_hooks:
+            return
+        call = LLMCall(
+            role=role,
+            purpose=purpose,
+            messages=messages,
+            response=response,
+            schema_name=schema.__name__ if schema else None,
+            usage=usage,
         )
+        for hook in self._call_hooks:
+            hook(call)
 
     def close(self) -> None:
         self.cache.close()
@@ -369,6 +411,7 @@ class LocalLLMClient:
 
 __all__ = [
     "CacheMode",
+    "LLMCall",
     "LLMClient",
     "LocalLLMClient",
     "OpenAITransport",

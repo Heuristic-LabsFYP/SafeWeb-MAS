@@ -15,6 +15,7 @@ from uuid import UUID
 
 from .cache import CacheMissError, ResponseCache, cache_key
 from .client import (
+    LLMCall,
     LLMClient,
     LocalLLMClient,
     OpenAITransport,
@@ -46,6 +47,7 @@ __all__ = [
     "Completion",
     "HealthCheckError",
     "ImagePart",
+    "LLMCall",
     "LLMClient",
     "LLMConfig",
     "LocalLLMClient",
