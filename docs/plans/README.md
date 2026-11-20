@@ -31,23 +31,30 @@ Conventional Commits.
 | Repository | What it contributes to these plans |
 |------------|------------------------------------|
 | [codefuse-ai/OpAgent](https://github.com/codefuse-ai/OpAgent) (WebArena SOTA, 71.6%) | Role-specialised agents (Planner, Grounder, Reflector, Summarizer) each with its own model configuration; a per-step record (`StepInfo`) that stores every role's output; alternating observation/action trajectories; per-experiment log directories. |
-| [zorazrw/agent-skill-induction](https://github.com/zorazrw/agent-skill-induction) (ASI) | LiteLLM as provider layer; per-domain primitive action modules (`asi/actions/{gitlab,shopping,admin}.py`); BrowserGym agent interface; separation of induction from verification. |
+| [zorazrw/agent-skill-induction](https://github.com/zorazrw/agent-skill-induction) (ASI) | Per-domain primitive action modules (`asi/actions/{gitlab,shopping,admin}.py`); BrowserGym agent interface; separation of induction from verification. |
 | [OSU-NLP-Group/SkillWeaver](https://github.com/OSU-NLP-Group/SkillWeaver) | JSON-schema-constrained LLM output, retries with exponential backoff, token accounting keyed by call purpose; static checks on synthesised skill code before admission. |
 | [ServiceNow/BrowserGym](https://github.com/ServiceNow/BrowserGym) | The `Agent` / `obs_preprocessor` / `get_action` contract and the experiment loop that ST-WebAgentBench, WebArena, and ASI all build on. |
 | [segev-shlomov/ST-WebAgentBench](https://github.com/segev-shlomov/ST-WebAgentBench) | The task and policy representation (policy context, six safety dimensions) our `Task` model must carry. |
-| [browser-use/browser-use](https://github.com/browser-use/browser-use) | Pydantic "views" modules that separate data shapes from services; a run history object that carries usage and USD cost; a judge decoupled from the acting loop. |
+| [browser-use/browser-use](https://github.com/browser-use/browser-use) | Pydantic "views" modules that separate data shapes from services; a run history object that carries usage figures; a judge decoupled from the acting loop. |
 
 Each plan states explicitly which practices are adopted, which are adapted, and which are avoided.
 
 ## Model strategy
 
-The system uses a different LLM for each role instead of one model throughout (#3 plan, §5.8).
-High-volume roles (the HIA and the Acting Agent) run a local Qwen3-14B on the team workstation
-(RTX 4080 Super, 16 GB). The verdict-producing roles (the Verifier Agent and the Post Hoc
-Verifier) use a hosted model from a different family, so that proposal and judgement are
-independent at the model level as well as the architectural level. Embeddings are served locally
-and held fixed. The mapping is chosen in a pilot, then frozen, and kept identical across all
-experimental conditions (#5 plan, §5.5).
+All models run locally on the team workstation (RTX 4080 Super, 16 GB VRAM, 32 GB RAM); no hosted
+API is used (#3 plan, §5.8). Only one 14B-class model fits in VRAM at a time, so the roles are
+grouped by when they run:
+
+- **Acting phase:** the HIA, Acting Agent, and Verifier Agent share Qwen3-14B. The verifier is kept
+  independent through an isolated context and mechanical rule checks.
+- **Post-hoc phase:** the Post Hoc Verifier runs on gpt-oss-20b, a different model family, loaded
+  only for this phase. This gives model-level independence of judgement before anything is archived.
+- **Always loaded:** a small embedding model for DecisionKeeper retrieval.
+- **Offline:** a third model family (Gemma 3 12B) scores results where a benchmark has no
+  programmatic check.
+
+The orchestrator swaps models only between phases (#5 plan, §5.5a). The mapping is chosen in a
+pilot, then frozen, and kept identical across all experimental conditions.
 
 ## Discrepancies found between the proposal and the issues
 
