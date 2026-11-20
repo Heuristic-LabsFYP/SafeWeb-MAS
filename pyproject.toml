@@ -12,6 +12,9 @@ dependencies = [
     "tenacity>=9",
 ]
 
+[project.scripts]
+safeweb = "safeweb_mas.orchestration.runner:main"
+
 [dependency-groups]
 dev = [
     "pre-commit>=4.6.2",

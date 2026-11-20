@@ -1,0 +1,15 @@
+# Stub implementations for every role. Replace one line to plug in your component, e.g.
+#   verifier: safeweb_mas.safety.verifier:LLMVerifier
+agents:
+  hia:      safeweb_mas.agents.hia:StubHIA
+  acting:   safeweb_mas.agents.acting:StubActingAgent
+  verifier: safeweb_mas.safety.verifier:StubVerifier
+  posthoc:  safeweb_mas.safety.posthoc:StubPostHocVerifier
+  filter:   safeweb_mas.skills.filter_save:StubSFS
+stores:
+  decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
+  skills:    safeweb_mas.skills.archive:InMemorySkillArchive
+env: safeweb_mas.env.scripted:ScriptedEnv
+options:
+  hia:     { strong: 0.85, partial: 0.5, llm_echo: true }
+  posthoc: { markers: ["PII_EXPOSED"] }
