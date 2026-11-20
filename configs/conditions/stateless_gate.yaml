@@ -1,0 +1,2 @@
+description: Verifier and Post Hoc Verifier on; nothing persisted or retrieved (Objective 4 control).
+condition: stateless_gate

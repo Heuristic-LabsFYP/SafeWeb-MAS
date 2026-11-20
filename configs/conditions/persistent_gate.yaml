@@ -1,0 +1,2 @@
+description: Full system with DecisionKeeper persistence and the HIA gate.
+condition: persistent_gate

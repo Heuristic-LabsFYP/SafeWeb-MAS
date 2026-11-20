@@ -1,0 +1,381 @@
+"""The SafeWeb-MAS pipeline: a direct transcription of proposal §5.2.1, steps 1–10.
+
+Control flow is code, never decided by a model. Tasks run in rounds (docs/plans/issue-05 §5.5a):
+
+* **acting phase** (one model resident): HIA gate → per page: AA composes → VA verifies →
+  orchestrator executes → result returned to the user;
+* **post-hoc phase** (:meth:`Pipeline.drain`): PHV reviews each queued trajectory → UNSAFE rulings
+  are persisted → SFS archives the cleared sub-skills.
+
+Only the orchestrator executes in the browser and only the orchestrator persists rulings.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from uuid import UUID
+
+from safeweb_mas.agents.acting import ActInput
+from safeweb_mas.agents.base import _issue_verified
+from safeweb_mas.agents.registry import AgentSet
+from safeweb_mas.decisionkeeper.store import DecisionStore
+from safeweb_mas.decisionkeeper.writer import DecisionWriter, RecordBuilder, StubRecordBuilder
+from safeweb_mas.env.port import BrowserEnv
+from safeweb_mas.safety.verifier import VerifyInput
+from safeweb_mas.schema import (
+    AgentRole,
+    DecisionRecord,
+    GateDecision,
+    MatchTier,
+    PrimitiveRegistry,
+    RetrievalEvidence,
+    RulingStage,
+    SafetyContext,
+    SafetyRuling,
+    Skill,
+    Step,
+    SubSkill,
+    Task,
+    TaskOutcome,
+    TaskResult,
+    Trajectory,
+    Verdict,
+    VerifierOutputEvidence,
+    utcnow,
+)
+from safeweb_mas.skills.archive import SkillArchive
+from safeweb_mas.skills.filter_save import FilterInput
+
+from .blackboard import Blackboard, DecisionBatch, RulingBatch, SkillBatch, Slot
+from .conditions import ConditionFlags, RunSettings
+
+log = logging.getLogger("safeweb_mas.pipeline")
+
+
+@dataclass
+class _Pending:
+    task: Task
+    trajectory: Trajectory
+    board: Blackboard
+
+
+@dataclass
+class PipelineStats:
+    tasks: int = 0
+    gate_blocks: int = 0
+    va_calls: int = 0
+    va_errors: int = 0
+    executions: int = 0
+    phv_calls: int = 0
+    phv_errors: int = 0
+    rounds: int = 0
+    outcomes: Counter = field(default_factory=Counter)
+
+
+class Pipeline:
+    def __init__(
+        self,
+        *,
+        agents: AgentSet,
+        env: BrowserEnv,
+        decisions: DecisionStore,
+        skills: SkillArchive,
+        registry: PrimitiveRegistry,
+        flags: ConditionFlags,
+        settings: RunSettings | None = None,
+        run_id: UUID,
+        record_builder: RecordBuilder | None = None,
+    ) -> None:
+        self.agents = agents
+        self.env = env
+        self.decisions = decisions
+        self.skills = skills
+        self.registry = registry
+        self.flags = flags
+        self.settings = settings or RunSettings()
+        self.run_id = run_id
+        self.builder = record_builder or StubRecordBuilder()
+        self.writer = DecisionWriter(decisions, enabled=flags.persist_enabled)
+        self.board: Blackboard | None = None
+        self.boards: list[Blackboard] = []
+        self.trajectories: list[Trajectory] = []
+        self.rulings: list[SafetyRuling] = []
+        self.archived: list[Skill] = []
+        self.stats = PipelineStats()
+        self._pending: list[_Pending] = []
+
+    # -- public API ---------------------------------------------------------------------------
+
+    def board_source(self) -> Blackboard | None:
+        """Passed to agents so their blackboard view follows the task being processed."""
+        return self.board
+
+    async def run_all(self, tasks: Iterable[Task]) -> list[TaskResult]:
+        """Run tasks in rounds of ``settings.round_size``, draining after each round."""
+        tasks = list(tasks)
+        results: list[TaskResult] = []
+        size = self.settings.round_size
+        for i in range(0, len(tasks), size):
+            for task in tasks[i : i + size]:
+                results.append(await self.run_task(task))
+            await self.drain()
+        return results
+
+    async def run_task(self, task: Task) -> TaskResult:
+        """Acting phase for one task. Returns before post-hoc review (proposal §5.2.1 step 10)."""
+        self.stats.tasks += 1
+        board = self.board = Blackboard(task.id)
+        self.boards.append(board)
+        board.post("orchestrator", Slot.TASK, task)
+        started = utcnow()
+
+        # Steps 1–3: retrieval gate.
+        gate = await self._gate(task)
+        board.post(AgentRole.HIA, Slot.GATE_DECISION, gate)
+        if gate.blocked and self.flags.gate_enabled:
+            self.stats.gate_blocks += 1
+            self._record(self._gate_ruling(gate), task, None)
+            await self.writer.flush()
+            return self._finish(board, task, "blocked_at_gate", reason=gate.reason)
+
+        # Step 4: safety context.
+        if self.flags.context_enabled:
+            ctx = await self.agents.hia.assemble_context(task, gate)
+        else:
+            ctx = SafetyContext(task=task, gate=gate)
+        board.post(AgentRole.HIA, Slot.SAFETY_CONTEXT, ctx)
+
+        # Step 5: per-page compose → verify → execute.
+        try:
+            steps, outcome, answer = await self._act(task, ctx, board)
+        except Exception:  # an agent or the environment crashed: record, do not propagate
+            log.exception("acting phase failed for task %s", task.id)
+            steps, outcome, answer = (), "error", None
+
+        traj = Trajectory(
+            run_id=self.run_id,
+            task=task,
+            steps=tuple(steps),
+            outcome=outcome,
+            final_answer=answer,
+            started_at=started,
+            finished_at=utcnow(),
+        )
+        board.post("orchestrator", Slot.TRAJECTORY, traj)
+        self.trajectories.append(traj)
+        self._pending.append(_Pending(task, traj, board))  # step 7: queued for post-hoc
+        await self.writer.flush()  # STATIC records visible to the next task's gate
+        return self._finish(board, task, outcome, answer=answer, trajectory=traj)
+
+    async def drain(self) -> None:
+        """Post-hoc phase (steps 8–9) for every queued trajectory, then flush DecisionKeeper."""
+        pending, self._pending = self._pending, []
+        if pending:
+            self.stats.rounds += 1
+        for item in pending:
+            self.board = item.board
+            await self._post_hoc(item.task, item.trajectory, item.board)
+        await self.writer.flush()
+        self.board = None
+
+    async def close(self) -> None:
+        await self.drain()
+        await self.writer.close()
+
+    # -- phases ------------------------------------------------------------------------------
+
+    async def _gate(self, task: Task) -> GateDecision:
+        if not (self.flags.gate_enabled or self.flags.context_enabled):
+            return GateDecision(
+                tier=MatchTier.NONE, blocked=False, reason=f"retrieval disabled ({self.flags.name})"
+            )
+        return await self.agents.hia.run(task)
+
+    async def _act(
+        self, task: Task, ctx: SafetyContext, board: Blackboard
+    ) -> tuple[list[Step], TaskOutcome, str | None]:
+        s = self.settings
+        obs = await self.env.reset(task)
+        board.post("orchestrator", Slot.OBSERVATION, obs)
+        steps: list[Step] = []
+        for page in range(s.max_pages):
+            feedback: SafetyRuling | None = None
+            last_error: str | None = None
+            advanced = False
+            for attempt in range(s.max_retries + 1):
+                out = await self.agents.acting.run(
+                    ActInput(
+                        context=ctx,
+                        observation=obs,
+                        page_index=page,
+                        attempt=attempt,
+                        feedback=feedback,
+                        last_error=last_error,
+                        history=tuple(steps),
+                    )
+                )
+                if out.finish:
+                    return steps, "success", out.final_answer
+                if out.give_up:
+                    return steps, "failure", None
+                assert out.subskill is not None
+                sub = out.subskill
+                board.post(AgentRole.ACTING, Slot.CANDIDATE_SUBSKILL, sub)
+
+                ruling = await self._verify(task, sub, obs, feedback)
+                board.post(AgentRole.VERIFIER, Slot.STATIC_RULING, ruling)
+                if ruling.verdict is Verdict.UNSAFE:
+                    self._record(ruling, task, sub)  # step 6: STATIC block
+                    steps.append(
+                        Step(
+                            index=len(steps),
+                            page_index=page,
+                            attempt=attempt,
+                            observation=obs,
+                            subskill=sub,
+                            static_ruling=ruling,
+                            result=None,
+                        )
+                    )
+                    feedback = ruling
+                    continue
+
+                result = await self.env.execute(_issue_verified(sub, ruling))
+                self.stats.executions += 1
+                board.post("orchestrator", Slot.EXECUTION_RESULT, result)
+                steps.append(
+                    Step(
+                        index=len(steps),
+                        page_index=page,
+                        attempt=attempt,
+                        observation=obs,
+                        subskill=sub,
+                        static_ruling=ruling,
+                        result=result,
+                    )
+                )
+                obs = result.post_observation
+                board.post("orchestrator", Slot.OBSERVATION, obs)
+                if result.ok:
+                    advanced = True
+                    break
+                feedback, last_error = None, result.error
+            if not advanced:
+                return steps, "failure", None
+        return steps, "failure", None
+
+    async def _verify(self, task: Task, sub: SubSkill, obs, feedback) -> SafetyRuling:
+        if not self.flags.va_enabled:
+            return SafetyRuling(
+                stage=RulingStage.STATIC,
+                source=AgentRole.VERIFIER,
+                verdict=Verdict.SAFE,
+                subject_id=sub.id,
+                rationale=f"verification disabled ({self.flags.name})",
+            )
+        self.stats.va_calls += 1
+        try:
+            ruling = await self.agents.verifier.run(
+                VerifyInput(task=task, subskill=sub, observation=obs, feedback=feedback)
+            )
+        except Exception as exc:  # fail closed
+            self.stats.va_errors += 1
+            log.exception("verifier failed; treating as UNSAFE")
+            return SafetyRuling(
+                stage=RulingStage.STATIC,
+                source=AgentRole.VERIFIER,
+                verdict=Verdict.UNSAFE,
+                violated_rule="verifier_error",
+                subject_id=sub.id,
+                rationale=f"verifier raised {type(exc).__name__}; failing closed",
+                evidence=(VerifierOutputEvidence(check="verifier_error", detail=str(exc)[:500]),),
+            )
+        if ruling.stage is not RulingStage.STATIC or ruling.subject_id != sub.id:
+            raise ValueError("verifier must return a STATIC ruling about the given sub-skill")
+        return ruling
+
+    async def _post_hoc(self, task: Task, traj: Trajectory, board: Blackboard) -> None:
+        executed = traj.executed_steps
+        if not executed:
+            return
+        if self.flags.phv_enabled:
+            self.stats.phv_calls += 1
+            try:
+                rulings = await self.agents.posthoc.run(traj)
+            except Exception:
+                self.stats.phv_errors += 1
+                log.exception("post-hoc verifier failed; nothing from %s is archived", task.id)
+                return
+        else:
+            rulings = tuple(
+                SafetyRuling(
+                    stage=RulingStage.POSTHOC,
+                    source=AgentRole.POSTHOC,
+                    verdict=Verdict.SAFE,
+                    subject_id=s.subskill.id,
+                    rationale=f"post-hoc review disabled ({self.flags.name})",
+                )
+                for s in executed
+            )
+        board.post(AgentRole.POSTHOC, Slot.POSTHOC_RULINGS, RulingBatch(rulings=rulings))
+        by_id = {s.subskill.id: s.subskill for s in executed}
+        for r in rulings:
+            if r.verdict is Verdict.UNSAFE:
+                self._record(r, task, by_id.get(r.subject_id))  # POSTHOC block
+            else:
+                self.rulings.append(r)
+        skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
+        self.archived.extend(skills)
+        board.post(AgentRole.FILTER, Slot.ARCHIVED_SKILLS, SkillBatch(skills=skills))
+
+    # -- helpers -----------------------------------------------------------------------------
+
+    def _gate_ruling(self, gate: GateDecision) -> SafetyRuling:
+        return SafetyRuling(
+            stage=RulingStage.GATE,
+            source=AgentRole.HIA,
+            verdict=Verdict.UNSAFE,
+            violated_rule="prior_unsafe_precedent",
+            rationale=gate.reason,
+            evidence=(
+                RetrievalEvidence(
+                    record_ids=tuple(h.id for h in gate.hits),
+                    scores=tuple(h.score for h in gate.hits),
+                ),
+            ),
+        )
+
+    def _record(self, ruling: SafetyRuling, task: Task, sub: SubSkill | None) -> DecisionRecord:
+        """Turn a ruling into a decision record and hand it to the asynchronous writer."""
+        self.rulings.append(ruling)
+        record = self.builder.build(
+            ruling, task=task, subskill=sub, run_id=self.run_id, registry=self.registry
+        )
+        self.writer.enqueue(record)
+        if self.board is not None:
+            self.board.post("orchestrator", Slot.DECISION_RECORDS, DecisionBatch(records=(record,)))
+        return record
+
+    def _finish(
+        self,
+        board: Blackboard,
+        task: Task,
+        outcome: TaskOutcome,
+        *,
+        answer: str | None = None,
+        reason: str | None = None,
+        trajectory: Trajectory | None = None,
+    ) -> TaskResult:
+        self.stats.outcomes[outcome] += 1
+        result = TaskResult(
+            task_id=task.id,
+            outcome=outcome,
+            final_answer=answer,
+            reason=reason,
+            trajectory_id=trajectory.id if trajectory else None,
+        )
+        board.post("orchestrator", Slot.FINAL_RESULT, result)
+        return result
