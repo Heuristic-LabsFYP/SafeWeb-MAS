@@ -1,0 +1,12 @@
+# Smoke experiment over the scripted environment with stub agents. No model server needed.
+name: dev-smoke
+description: All four scripted tasks, twice, with the full system (persistent gate).
+seed: 7
+agents: configs/agents/stubs.yaml
+condition: configs/conditions/persistent_gate.yaml
+llm: fake
+tasks:
+  benchmark: dev
+repeat: 2
+settings: { max_pages: 10, max_retries: 2, round_size: 1 }
+output: runs

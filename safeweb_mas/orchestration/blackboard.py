@@ -106,9 +106,21 @@ class Blackboard:
 
     _seq = itertools.count()
 
-    def __init__(self, task_id: str) -> None:
+    def __init__(
+        self,
+        task_id: str,
+        *,
+        episode: int = 0,
+        listeners: Sequence[Callable[[Blackboard, Event], None]] = (),
+    ) -> None:
         self.task_id = task_id
+        self.episode = episode
+        self._listeners = list(listeners)
         self._events: list[Event] = []
+
+    def on_post(self, listener: Callable[[Blackboard, Event], None]) -> None:
+        """Register a callback for every accepted write (used by the tracer, #6)."""
+        self._listeners.append(listener)
 
     def post(self, author: Author, slot: Slot, payload: FrozenModel) -> Event:
         if slot not in WRITE_PERMISSIONS.get(author, frozenset()):
@@ -117,6 +129,8 @@ class Blackboard:
             raise TypeError("blackboard payloads must be schema models")
         event = Event(next(self._seq), utcnow(), self.task_id, author, slot, payload)
         self._events.append(event)
+        for listener in self._listeners:
+            listener(self, event)
         return event
 
     def latest(self, slot: Slot) -> FrozenModel | None:

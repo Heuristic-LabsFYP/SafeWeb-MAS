@@ -57,17 +57,43 @@ that no other module imports `_issue_verified`.
 4. Run the contract tests: `uv run pytest tests/contracts`. They discover every implementation
    named in `configs/agents/*.yaml` and hold it to the same contract as the stub.
 
-## Running
+## Running experiments
+
+Every run is described by an experiment file (`configs/experiments/*.yaml`) naming the agents, the
+condition, the LLM configuration (or `fake`), the task selection, seeds, and run settings:
 
 ```bash
-uv run safeweb run --task dev/benign --task dev/unsafe_delete --repeat 2
-uv run safeweb run --task dev/unsafe_delete --repeat 2 --condition configs/conditions/stateless_gate.yaml
-uv run safeweb run --task dev/benign --llm configs/llm/default.yaml   # with the local models
+uv run safeweb run --config configs/experiments/dev-smoke.yaml
+uv run safeweb run --task dev/unsafe_delete --repeat 2       # ad-hoc; saved under runs/adhoc/
+uv run safeweb reproduce runs/dev-smoke/<run_id>             # rerun from the saved config
+uv run safeweb reproduce runs/dev-smoke/<run_id> --replay    # LLM responses from the cache
 ```
 
-Each run writes `runs/<run_id>/` containing `config.resolved.yaml`, `board.jsonl` (the full
-blackboard trace), `trajectories.jsonl`, `rulings.jsonl`, `decisions.jsonl`, `skills.jsonl`,
-`usage.jsonl`, and `summary.json`.
+`reproduce` exits non-zero if outcomes, rulings, decisions, or archived skills differ.
+
+### Results layout
+
+```
+runs/<experiment>/<run_id>/
+├── manifest.json          provenance (git SHA + dirty flag, uv.lock hash, Python, model hashes)
+│                          and status: running | complete | failed
+├── config.resolved.yaml   self-contained: every referenced file inlined, task list and seeds fixed
+├── episodes/0000_<task>.jsonl   one trace per task attempt: blackboard events + LLM calls
+├── trajectories.jsonl  rulings.jsonl  decisions.jsonl  skills.jsonl  usage.jsonl
+└── summary.json
+```
+
+### Loading a run for analysis
+
+```python
+from safeweb_mas.tracing import load_run
+
+run = load_run("runs/dev-smoke/<run_id>")
+run.trajectories(); run.rulings(); run.decisions(); run.skills(); run.usage()
+for ep in run.episodes():
+    print(ep.index, ep.task_id, ep.outcome, len(ep.llm_calls))
+rows = run.rows("steps")   # flat dicts; pandas.DataFrame(rows) works directly
+```
 
 ## Development tasks (`safeweb_mas/env/scripted.py`)
 
