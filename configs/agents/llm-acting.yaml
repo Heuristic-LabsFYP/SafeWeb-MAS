@@ -1,0 +1,16 @@
+# The LLM Acting Agent (issue #7) with every other role stubbed. Needs the model server:
+#   uv run safeweb run --agents configs/agents/llm-acting.yaml --llm configs/llm/default.yaml --task dev/benign
+agents:
+  hia:      safeweb_mas.agents.hia:StubHIA
+  acting:   safeweb_mas.agents.llm_acting:LLMActingAgent
+  verifier: safeweb_mas.safety.verifier:StubVerifier
+  posthoc:  safeweb_mas.safety.posthoc:StubPostHocVerifier
+  filter:   safeweb_mas.skills.filter_save:StubSFS
+stores:
+  decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
+  skills:    safeweb_mas.skills.archive:InMemorySkillArchive
+env: safeweb_mas.env.scripted:ScriptedEnv   # replaced by the browser adapter (#31)
+options:
+  hia:     { strong: 0.85, partial: 0.5 }
+  acting:  { max_calls: 5, max_repairs: 2, max_axtree_chars: 40000, max_history: 8 }
+  posthoc: { markers: ["PII_EXPOSED"] }
