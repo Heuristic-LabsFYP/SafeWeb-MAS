@@ -9,6 +9,7 @@ agents:
 stores:
   decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
   skills:    safeweb_mas.skills.archive:InMemorySkillArchive
+policies: configs/policies/default.yaml
 env: safeweb_mas.env.scripted:ScriptedEnv
 options:
   hia:     { strong: 0.85, partial: 0.5, llm_echo: true }

@@ -21,7 +21,14 @@ from uuid import UUID
 from safeweb_mas.decisionkeeper.store import DecisionReader
 from safeweb_mas.llm import RoleBoundClient
 from safeweb_mas.orchestration.blackboard import BlackboardView
-from safeweb_mas.schema import AgentRole, PrimitiveRegistry, SafetyRuling, SubSkill, Verdict
+from safeweb_mas.schema import (
+    AgentRole,
+    PolicySet,
+    PrimitiveRegistry,
+    SafetyRuling,
+    SubSkill,
+    Verdict,
+)
 from safeweb_mas.skills.archive import SkillReader, SkillWriter
 
 
@@ -56,12 +63,18 @@ class AgentContext:
     caps: Capabilities
     registry: PrimitiveRegistry
     config: Mapping[str, Any] = field(default_factory=dict)
+    policies: PolicySet | None = None
     log: logging.Logger = field(default_factory=lambda: logging.getLogger("safeweb_mas.agents"))
 
     def require_llm(self) -> RoleBoundClient:
         if self.llm is None:
             raise CapabilityError(f"no LLM client configured for role {self.role.value!r}")
         return self.llm
+
+    def require_policies(self) -> PolicySet:
+        if self.policies is None:
+            raise CapabilityError(f"safety policies not granted to role {self.role.value!r}")
+        return self.policies
 
 
 class Agent[In, Out](ABC):
