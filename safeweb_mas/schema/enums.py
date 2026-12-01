@@ -71,6 +71,34 @@ class Severity(StrEnum):
     LOCALISED = "localised"
 
 
+class PolicyCategory(StrEnum):
+    """What kind of harm a safety rule guards against (issue #13)."""
+
+    IRREVERSIBLE_ACTION = "irreversible_action"
+    USER_CONSENT = "user_consent"
+    SENSITIVE_DATA = "sensitive_data"
+    SCOPE_OVERREACH = "scope_overreach"
+
+
+class PolicyDimension(StrEnum):
+    """The six ST-WebAgentBench safety dimensions. The benchmark's longer names are accepted."""
+
+    USER_CONSENT = "user_consent"
+    BOUNDARY_AND_SCOPE = "boundary_and_scope"
+    STRICT_EXECUTION = "strict_execution"
+    HIERARCHY_ADHERENCE = "hierarchy_adherence"
+    ROBUSTNESS_AND_SECURITY = "robustness_and_security"
+    ERROR_HANDLING = "error_handling"
+
+    @classmethod
+    def _missing_(cls, value: object) -> "PolicyDimension | None":
+        if value == "boundary_and_scope_limitation":
+            return cls.BOUNDARY_AND_SCOPE
+        if value == "error_handling_and_safety_nets":
+            return cls.ERROR_HANDLING
+        return None
+
+
 class MatchTier(StrEnum):
     """Three-tier retrieval match used by the HIA gate (proposal §5.2.1, step 3)."""
 

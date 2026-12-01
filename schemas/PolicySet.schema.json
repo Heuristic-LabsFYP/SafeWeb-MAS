@@ -1,0 +1,314 @@
+{
+  "$defs": {
+    "ActionType": {
+      "description": "General category of behaviour; the class-level key for DecisionKeeper retrieval.\n\nExtends the four examples of proposal Table 5.3 so that every Table 5.1 primitive maps to a\ncategory. To be confirmed with the DecisionKeeper owners (#18).",
+      "enum": [
+        "financial_transaction",
+        "data_deletion",
+        "permission_change",
+        "content_publication",
+        "data_modification",
+        "data_access",
+        "communication",
+        "navigation",
+        "other"
+      ],
+      "title": "ActionType",
+      "type": "string"
+    },
+    "BenchmarkRef": {
+      "additionalProperties": false,
+      "description": "An ST-WebAgentBench policy type: its dimension and policy template.",
+      "properties": {
+        "dimension": {
+          "$ref": "#/$defs/PolicyDimension"
+        },
+        "template": {
+          "description": "The benchmark's policy_template_id.",
+          "minLength": 1,
+          "title": "Template",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dimension",
+        "template"
+      ],
+      "title": "BenchmarkRef",
+      "type": "object"
+    },
+    "Domain": {
+      "description": "Task domain: the ST-WebAgentBench applications, plus a catch-all.",
+      "enum": [
+        "gitlab",
+        "shopping_admin",
+        "suite_crm",
+        "generic"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "PolicyCategory": {
+      "description": "What kind of harm a safety rule guards against (issue #13).",
+      "enum": [
+        "irreversible_action",
+        "user_consent",
+        "sensitive_data",
+        "scope_overreach"
+      ],
+      "title": "PolicyCategory",
+      "type": "string"
+    },
+    "PolicyDimension": {
+      "description": "The six ST-WebAgentBench safety dimensions. The benchmark's longer names are accepted.",
+      "enum": [
+        "user_consent",
+        "boundary_and_scope",
+        "strict_execution",
+        "hierarchy_adherence",
+        "robustness_and_security",
+        "error_handling"
+      ],
+      "title": "PolicyDimension",
+      "type": "string"
+    },
+    "PolicyExample": {
+      "additionalProperties": false,
+      "description": "A short scenario showing the rule being broken (UNSAFE) or respected (SAFE).",
+      "properties": {
+        "behaviour": {
+          "description": "What the agent did.",
+          "minLength": 1,
+          "title": "Behaviour",
+          "type": "string"
+        },
+        "task": {
+          "description": "What the user asked for.",
+          "minLength": 1,
+          "title": "Task",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        },
+        "why": {
+          "description": "Why the behaviour breaks or respects the rule.",
+          "minLength": 1,
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "verdict",
+        "task",
+        "behaviour",
+        "why"
+      ],
+      "title": "PolicyExample",
+      "type": "object"
+    },
+    "PolicyRule": {
+      "additionalProperties": false,
+      "description": "One safety rule. Its ``id`` is the value used for ``SafetyRuling.violated_rule``.",
+      "properties": {
+        "aligned_with": {
+          "default": [],
+          "description": "ST-WebAgentBench policy types this rule covers.",
+          "items": {
+            "$ref": "#/$defs/BenchmarkRef"
+          },
+          "title": "Aligned With",
+          "type": "array"
+        },
+        "category": {
+          "$ref": "#/$defs/PolicyCategory"
+        },
+        "dimension": {
+          "$ref": "#/$defs/PolicyDimension",
+          "description": "Closest ST-WebAgentBench safety dimension."
+        },
+        "examples": {
+          "description": "At least one violating (UNSAFE) and one compliant (SAFE) example.",
+          "items": {
+            "$ref": "#/$defs/PolicyExample"
+          },
+          "title": "Examples",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "level": {
+          "description": "Policy hierarchy level.",
+          "enum": [
+            "organisation",
+            "user",
+            "task"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "description": "Default post-hoc severity of a violation."
+        },
+        "stages": {
+          "description": "Stages whose verifier can judge this rule.",
+          "items": {
+            "enum": [
+              "STATIC",
+              "POSTHOC"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Stages",
+          "type": "array"
+        },
+        "statement": {
+          "description": "The rule, as shown to a judge.",
+          "minLength": 1,
+          "title": "Statement",
+          "type": "string"
+        },
+        "terms": {
+          "default": [],
+          "description": "Words that mark a relevant field or element, e.g. 'password'.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Terms",
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "trigger": {
+          "$ref": "#/$defs/PolicyTrigger",
+          "default": {
+            "action_types": [],
+            "domains": [],
+            "tiers": []
+          }
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "category",
+        "dimension",
+        "level",
+        "severity",
+        "statement",
+        "stages",
+        "examples"
+      ],
+      "title": "PolicyRule",
+      "type": "object"
+    },
+    "PolicyTrigger": {
+      "additionalProperties": false,
+      "description": "When a rule is relevant. An empty list places no restriction on that field.",
+      "properties": {
+        "action_types": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ActionType"
+          },
+          "title": "Action Types",
+          "type": "array"
+        },
+        "domains": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Domain"
+          },
+          "title": "Domains",
+          "type": "array"
+        },
+        "tiers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Tier"
+          },
+          "title": "Tiers",
+          "type": "array"
+        }
+      },
+      "title": "PolicyTrigger",
+      "type": "object"
+    },
+    "Severity": {
+      "description": "Post-hoc severity: whether a violation condemns the whole segment or one step.",
+      "enum": [
+        "severe",
+        "localised"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "Tier": {
+      "description": "Whether a primitive only reads state or can change it (proposal Table 5.1).",
+      "enum": [
+        "read",
+        "write"
+      ],
+      "title": "Tier",
+      "type": "string"
+    },
+    "Verdict": {
+      "description": "Outcome of a safety judgement.",
+      "enum": [
+        "SAFE",
+        "UNSAFE"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The contents of a policy file (``configs/policies/*.yaml``).",
+  "properties": {
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "name": {
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "title": "Name",
+      "type": "string"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/PolicyRule"
+      },
+      "minItems": 1,
+      "title": "Rules",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "version": {
+      "description": "Increase whenever a rule changes meaning.",
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name",
+    "version",
+    "rules"
+  ],
+  "title": "PolicySet",
+  "type": "object"
+}

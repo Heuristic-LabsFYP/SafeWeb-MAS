@@ -24,6 +24,7 @@ from safeweb_mas.agents.registry import AgentsConfig, build_agents, load_object
 from safeweb_mas.llm import LLMConfig, LocalLLMClient, Transport, UsageLedger, check_health
 from safeweb_mas.llm.config import CacheMode, Defaults
 from safeweb_mas.llm.testing import FakeLLMClient, fake_config
+from safeweb_mas.safety.policies import load_policies
 from safeweb_mas.schema import TaskResult, new_id
 from safeweb_mas.tracing import (
     Manifest,
@@ -103,6 +104,7 @@ def resolve(cfg: ExperimentConfig) -> ExperimentConfig:
         if isinstance(cfg.agents, AgentsConfig)
         else AgentsConfig.from_yaml(_path(cfg.agents))
     )
+    agents = agents.model_copy(update={"policies": load_policies(agents.policies)})
     condition = (
         cfg.condition
         if isinstance(cfg.condition, dict)

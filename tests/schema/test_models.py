@@ -208,7 +208,7 @@ def test_schemas_up_to_date():
 def test_single_import_point():
     for name in schema.__all__:
         assert hasattr(schema, name), name
-    for mod in ("task", "env", "skill", "safety", "decision", "trajectory", "context"):
+    for mod in ("task", "env", "skill", "policy", "safety", "decision", "trajectory", "context"):
         module = importlib.import_module(f"safeweb_mas.schema.{mod}")
         public = {
             n

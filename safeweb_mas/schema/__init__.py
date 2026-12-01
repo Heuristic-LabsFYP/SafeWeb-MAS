@@ -21,6 +21,8 @@ from .enums import (
     AgentRole,
     Domain,
     MatchTier,
+    PolicyCategory,
+    PolicyDimension,
     RulingStage,
     Severity,
     SkillStatus,
@@ -28,6 +30,7 @@ from .enums import (
     Verdict,
 )
 from .env import Observation
+from .policy import BenchmarkRef, PolicyExample, PolicyRule, PolicySet, PolicyTrigger
 from .safety import (
     ActionSequenceEvidence,
     DomEvidence,
@@ -50,7 +53,7 @@ from .skill import (
     Skill,
     SubSkill,
 )
-from .task import Policy, Task
+from .task import Policy, PolicyLevel, Task
 from .trajectory import ExecutionResult, Step, TaskOutcome, TaskResult, Trajectory
 
 PERSISTED_MODELS: tuple[type[FrozenModel], ...] = (
@@ -62,6 +65,7 @@ PERSISTED_MODELS: tuple[type[FrozenModel], ...] = (
     SafetyRuling,
     DecisionRecord,
     SafetyContext,
+    PolicySet,
 )
 """Models whose JSON Schema is exported to ``schemas/`` as documentation."""
 
@@ -73,6 +77,7 @@ __all__ = [
     "ActionType",
     "AgentRole",
     "ArtifactRef",
+    "BenchmarkRef",
     "Condition",
     "DecisionRecord",
     "DomEvidence",
@@ -87,6 +92,13 @@ __all__ = [
     "Observation",
     "OutputRef",
     "Policy",
+    "PolicyCategory",
+    "PolicyDimension",
+    "PolicyExample",
+    "PolicyLevel",
+    "PolicyRule",
+    "PolicySet",
+    "PolicyTrigger",
     "PrimitiveCall",
     "PrimitiveRegistry",
     "PrimitiveSpec",

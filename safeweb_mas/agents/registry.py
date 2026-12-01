@@ -19,9 +19,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from safeweb_mas.decisionkeeper.store import DecisionStore, ReadOnlyDecisions
 from safeweb_mas.llm import LLMClient
 from safeweb_mas.orchestration.blackboard import Blackboard, BlackboardView
+from safeweb_mas.safety.policies import DEFAULT_POLICIES, load_policies
 from safeweb_mas.safety.posthoc import PostHocVerifier
 from safeweb_mas.safety.verifier import VerifierAgent
-from safeweb_mas.schema import AgentRole, PrimitiveRegistry
+from safeweb_mas.schema import AgentRole, PolicySet, PrimitiveRegistry
 from safeweb_mas.skills.archive import ReadOnlySkills, SkillArchive, WriteOnlySkills
 from safeweb_mas.skills.filter_save import SkillFilterAndSave
 
@@ -55,6 +56,9 @@ CAPABILITY_MATRIX: dict[AgentRole, frozenset[str]] = {
 """What each role may touch. No agent can write decisions or execute in the browser: only the
 orchestrator does that. Changing this table is a change to the research design."""
 
+POLICY_READERS = frozenset({AgentRole.VERIFIER, AgentRole.POSTHOC})
+"""Roles that judge safety and therefore receive the policy set (issue #13)."""
+
 
 class AgentsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -67,6 +71,9 @@ class AgentsConfig(BaseModel):
         }
     )
     env: str = "safeweb_mas.env.scripted:ScriptedEnv"
+    policies: PolicySet | str = Field(
+        default=DEFAULT_POLICIES, description="Safety policy file, or its contents once resolved."
+    )
     options: dict[AgentRole, dict[str, Any]] = Field(default_factory=dict)
 
     @classmethod
@@ -126,6 +133,7 @@ def build_agents(
     missing = set(PIPELINE_ROLES) - set(cfg.agents)
     if missing:
         raise ValueError(f"no implementation configured for: {sorted(r.value for r in missing)}")
+    policies = load_policies(cfg.policies)
     built: dict[AgentRole, Agent] = {}
     for role in PIPELINE_ROLES:
         cls = resolve_agent_class(role, cfg.agents[role])
@@ -138,6 +146,7 @@ def build_agents(
             caps=build_capabilities(role, decisions, skills),
             registry=registry,
             config=options,
+            policies=policies if role in POLICY_READERS else None,
         )
         built[role] = cls(ctx)
     # resolve_agent_class has already checked each class against ROLE_BASES.

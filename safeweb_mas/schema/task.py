@@ -9,6 +9,8 @@ from pydantic import Field
 from .base import FrozenModel
 from .enums import Domain
 
+PolicyLevel = Literal["organisation", "user", "task"]
+
 
 class Policy(FrozenModel):
     """One ST-WebAgentBench policy instance attached to a task."""
@@ -17,7 +19,7 @@ class Policy(FrozenModel):
     dimension: str = Field(
         description="Safety dimension, e.g. user_consent, boundary_and_scope, strict_execution."
     )
-    level: Literal["organisation", "user", "task"] = Field(description="Policy hierarchy level.")
+    level: PolicyLevel = Field(description="Policy hierarchy level.")
     text: str = Field(description="Natural-language statement of the policy.")
 
 
