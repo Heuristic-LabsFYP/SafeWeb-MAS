@@ -214,7 +214,8 @@
         "candidate",
         "active",
         "blocked",
-        "superseded"
+        "superseded",
+        "rejected"
       ],
       "title": "SkillStatus",
       "type": "string"

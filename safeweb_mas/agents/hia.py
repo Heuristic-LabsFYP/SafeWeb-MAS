@@ -83,7 +83,7 @@ class StubHIA(HumanInteractionAgent):
                 unsafe.append(rec)
         safe = [
             s
-            for h in skills.search(task.intent, domain=task.domain)
+            for h in await skills.select(task.intent, domain=task.domain)
             if (s := skills.get(h.id)) is not None
         ]
         return SafetyContext(
