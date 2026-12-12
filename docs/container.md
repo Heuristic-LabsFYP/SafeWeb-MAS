@@ -52,6 +52,9 @@ docker run --rm -v "$PWD/runs:/runs" ghcr.io/heuristic-labsfyp/safeweb-mas:lates
   run --task dev/benign --out /runs
 ```
 
+On Windows, run these from PowerShell. Git Bash rewrites `/runs` into a Windows path unless
+`MSYS_NO_PATHCONV=1` is set.
+
 GitLab run: mount the benchmark file, pass the connection settings, and reach the model server:
 
 ```bash
