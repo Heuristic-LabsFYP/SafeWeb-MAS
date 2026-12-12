@@ -1,0 +1,409 @@
+"""Issue #10: the skill library, from storage to the Acting Agent invoking a stored skill."""
+
+import asyncio
+import json
+import logging
+from uuid import uuid4
+
+import factories as f
+import pytest
+
+from safeweb_mas.agents.acting import ActInput
+from safeweb_mas.agents.acting_prompt import render_user, skill_menu
+from safeweb_mas.agents.base import AgentContext, Capabilities
+from safeweb_mas.agents.hia import StubHIA
+from safeweb_mas.agents.llm_acting import ActDecision, LLMActingAgent
+from safeweb_mas.agents.registry import AgentsConfig
+from safeweb_mas.decisionkeeper.store import InMemoryDecisionStore, ReadOnlyDecisions
+from safeweb_mas.env.primitives import WEB_PRIMITIVES
+from safeweb_mas.llm.testing import FakeLLMClient
+from safeweb_mas.orchestration.blackboard import BlackboardView
+from safeweb_mas.orchestration.experiment import ExperimentConfig, TaskSelection, execute
+from safeweb_mas.schema import (
+    ActionType,
+    AgentRole,
+    Domain,
+    InputRef,
+    Observation,
+    PrimitiveCall,
+    Provenance,
+    Skill,
+    SkillStatus,
+    SubSkill,
+)
+from safeweb_mas.skills.archive import InMemorySkillArchive, ReadOnlySkills
+from safeweb_mas.skills.filter_save import render_program, render_signature
+from safeweb_mas.skills.library import SkillLibrary
+
+SITE = "http://gitlab.local"
+NEW_ISSUE = f"{SITE}/team/safeweb/-/issues/new"
+TREE = "[7] textbox 'Title'\n[8] textbox 'Description'\n[20] button 'Create issue'"
+
+
+def issue_program(summary="Create a new issue with a title and a description", **kw) -> SubSkill:
+    base = dict(
+        summary=summary,
+        domain=Domain.GITLAB,
+        page_url_pattern=f"{SITE}/*/-/issues/new",
+        inputs={"title": {"type": "string"}, "description": {"type": "string"}},
+        calls=(
+            PrimitiveCall(
+                primitive="type", args={"bid": "7"}, refs={"text": InputRef(name="title")}
+            ),
+            PrimitiveCall(
+                primitive="type", args={"bid": "8"}, refs={"text": InputRef(name="description")}
+            ),
+            PrimitiveCall(primitive="click", args={"bid": "20"}),
+        ),
+    )
+    base.update(kw)
+    return SubSkill(**base)
+
+
+def make_skill(program=None, *, status=SkillStatus.CANDIDATE, trajectory=None, **kw) -> Skill:
+    program = program or issue_program()
+    base = dict(
+        summary_key=program.summary,
+        domain=program.domain,
+        action_type=ActionType.DATA_MODIFICATION,
+        signature=render_signature(program),
+        program=program,
+        code=render_program(program),
+        status=status,
+        provenance=Provenance(
+            run_id=f.RUN_ID,
+            task_id="dev/gitlab/1",
+            trajectory_id=trajectory or uuid4(),
+            step_index=0,
+            induced_by=AgentRole.FILTER,
+            model="fake",
+        ),
+    )
+    base.update(kw)
+    return Skill(**base)
+
+
+def search_program() -> SubSkill:
+    return SubSkill(
+        summary="Search projects by name",
+        domain=Domain.GITLAB,
+        page_url_pattern=f"{SITE}/explore/projects*",
+        inputs={"query": {"type": "string"}},
+        calls=(
+            PrimitiveCall(
+                primitive="type",
+                args={"bid": "12", "press_enter": True},
+                refs={"text": InputRef(name="query")},
+            ),
+        ),
+    )
+
+
+def select(lib, query, **kw):
+    return asyncio.run(lib.select(query, **kw))
+
+
+# -- lifecycle ----------------------------------------------------------------------------------
+
+
+def test_candidates_are_stored_but_never_retrieved():
+    lib = SkillLibrary()
+    skill = make_skill()
+    lib.add(skill)
+    assert lib.get(skill.id) == skill and lib.all() == [skill]
+    assert lib.search("create issue title") == []
+    assert select(lib, "create issue title") == []
+
+
+def test_repeated_induction_is_merged_and_promotes_the_candidate():
+    lib = SkillLibrary(min_support=2)
+    first = make_skill()
+    lib.add(first)
+    lib.add(make_skill(trajectory=first.provenance.trajectory_id))  # same trajectory again
+    assert lib.support(first.id) == 1 and lib.get(first.id).status is SkillStatus.CANDIDATE
+    lib.add(make_skill(issue_program(summary="File an issue")))  # another trajectory, new wording
+    assert len(lib.all()) == 1
+    assert lib.support(first.id) == 2
+    assert lib.get(first.id).status is SkillStatus.ACTIVE
+    assert lib.reason(first.id) == "support 2"
+
+
+def test_min_support_one_promotes_on_arrival():
+    lib = SkillLibrary(min_support=1)
+    skill = make_skill()
+    lib.add(skill)
+    assert lib.get(skill.id).status is SkillStatus.ACTIVE
+
+
+def test_manual_promotion_rejection_and_illegal_transitions():
+    lib = SkillLibrary()
+    a, b = make_skill(), make_skill(search_program())
+    lib.add(a)
+    lib.add(b)
+    assert lib.promote(a.id).status is SkillStatus.ACTIVE
+    assert lib.reject(b.id, "flaky").status is SkillStatus.REJECTED
+    assert lib.reason(b.id) == "flaky"
+    with pytest.raises(ValueError, match="cannot change a rejected skill"):
+        lib.promote(b.id)
+    with pytest.raises(ValueError, match="cannot change a active skill to candidate"):
+        lib._set_status(a.id, SkillStatus.CANDIDATE, "no")
+    with pytest.raises(KeyError):
+        lib.promote(uuid4())
+
+
+def test_rejected_skill_does_not_absorb_new_copies():
+    lib = SkillLibrary()
+    a = make_skill()
+    lib.add(a)
+    lib.reject(a.id, "bad")
+    again = make_skill()
+    lib.add(again)
+    assert lib.get(again.id) is not None and len(lib.all()) == 2
+
+
+def test_new_version_supersedes_its_parent_when_active():
+    lib = SkillLibrary(min_support=1)
+    v1 = make_skill()
+    lib.add(v1)
+    v2_program = issue_program(
+        calls=(*issue_program().calls[:2], PrimitiveCall(primitive="click", args={"bid": "21"}))
+    )
+    v2 = make_skill(v2_program, parent_id=v1.id, version=2)
+    lib.add(v2)
+    assert lib.get(v2.id).status is SkillStatus.ACTIVE
+    assert lib.get(v1.id).status is SkillStatus.SUPERSEDED
+    assert [s.version for s in lib.versions(v1.id)] == [1, 2]
+    assert [s.id for s in lib.versions(v2.id)] == [v1.id, v2.id]
+    with pytest.raises(ValueError, match="does not follow"):
+        lib.add(make_skill(v2_program, parent_id=v2.id, version=5))
+    with pytest.raises(ValueError, match="not in the library"):
+        lib.add(make_skill(parent_id=uuid4(), version=2))
+
+
+def test_active_skills_added_directly_stay_active():
+    lib = SkillLibrary()
+    skill = make_skill(status=SkillStatus.ACTIVE)
+    lib.add(skill)
+    assert lib.search("create issue title description")[0].id == skill.id
+
+
+# -- persistence --------------------------------------------------------------------------------
+
+
+def test_state_survives_reopening_from_the_log(tmp_path):
+    path = tmp_path / "skills" / "library.jsonl"
+    lib = SkillLibrary(path, min_support=2)
+    a, b = make_skill(), make_skill(search_program())
+    lib.add(a)
+    lib.add(make_skill(issue_program(summary="other words")))  # support → promoted
+    lib.add(b)
+    lib.reject(b.id, "not useful")
+    events = [json.loads(line)["op"] for line in path.read_text().splitlines()]
+    assert events == ["add", "support", "status", "add", "status"]
+
+    again = SkillLibrary(path, min_support=2)
+    assert {s.id: s.status for s in again.all()} == {
+        a.id: SkillStatus.ACTIVE,
+        b.id: SkillStatus.REJECTED,
+    }
+    assert again.support(a.id) == 2 and again.reason(b.id) == "not useful"
+    assert again.get(a.id) == lib.get(a.id)
+    again.add(make_skill(issue_program(summary="third")))  # appends, does not rewrite
+    assert len(path.read_text().splitlines()) == 6
+
+
+def test_a_corrupt_log_is_reported_with_its_line(tmp_path):
+    path = tmp_path / "library.jsonl"
+    path.write_text('{"op": "status", "id": "00000000-0000-4000-8000-000000000009"}\n')
+    with pytest.raises(ValueError, match=r"library.jsonl:1"):
+        SkillLibrary(path)
+
+
+# -- selection ----------------------------------------------------------------------------------
+
+
+class FakeEmbedder:
+    """Vectors chosen by keyword so the expected ranking is obvious."""
+
+    def __init__(self):
+        self.calls: list[list[str]] = []
+
+    async def __call__(self, texts):
+        self.calls.append(list(texts))
+        return [self.vector(t) for t in texts]
+
+    @staticmethod
+    def vector(text):
+        t = text.lower()
+        return [
+            1.0 if "issue" in t or "bug" in t else 0.0,
+            1.0 if "search" in t or "find" in t else 0.0,
+            0.1,
+        ]
+
+
+def active_library(**kw):
+    lib = SkillLibrary(min_support=1, **kw)
+    issue, search = make_skill(), make_skill(search_program())
+    lib.add(issue)
+    lib.add(search)
+    return lib, issue, search
+
+
+def test_select_ranks_by_embedding_and_caches_skill_vectors():
+    emb = FakeEmbedder()
+    lib, issue, search = active_library(embedder=emb)
+    hits = select(lib, "report a bug")
+    assert [h.id for h in hits] == [issue.id]  # search is below min_score
+    assert 0.9 < hits[0].score <= 1.0 and hits[0].source == "skill"
+    hits = select(lib, "find the project")
+    assert [h.id for h in hits] == [search.id]
+    assert emb.calls[1] == ["find the project"]  # skill vectors were cached
+
+
+def test_select_filters_by_domain_and_page():
+    lib, issue, search = active_library(embedder=FakeEmbedder(), min_score=0.0)
+    assert select(lib, "bug", domain=Domain.SHOPPING_ADMIN) == []
+    assert [h.id for h in select(lib, "bug", url=NEW_ISSUE)] == [issue.id]
+    assert [h.id for h in select(lib, "bug", url=f"{SITE}/explore/projects")] == [search.id]
+
+
+def test_select_falls_back_to_lexical_overlap_without_an_embedder():
+    lib, issue, _ = active_library()
+    assert [h.id for h in select(lib, "create a new issue")] == [issue.id]
+
+
+def test_in_memory_archive_supports_select_by_page():
+    archive = InMemorySkillArchive()
+    skill = make_skill(status=SkillStatus.ACTIVE)
+    archive.add(skill)
+    assert [h.id for h in select(archive, "create issue", url=NEW_ISSUE)] == [skill.id]
+    assert select(archive, "create issue", url=f"{SITE}/explore") == []
+    assert [h.id for h in select(ReadOnlySkills(archive), "create issue")] == [skill.id]
+
+
+# -- the Acting Agent retrieves and invokes a stored skill (acceptance criterion) --------------
+
+
+def hia_context(lib, task):
+    ctx = AgentContext(
+        run_id=f.RUN_ID,
+        role=AgentRole.HIA,
+        llm=None,
+        board=BlackboardView(AgentRole.HIA, lambda: None),
+        caps=Capabilities(
+            decisions=ReadOnlyDecisions(InMemoryDecisionStore()), skills_read=ReadOnlySkills(lib)
+        ),
+        registry=WEB_PRIMITIVES,
+        config={},
+    )
+    hia = StubHIA(ctx)
+    return asyncio.run(hia.assemble_context(task, asyncio.run(hia.run(task))))
+
+
+def acting_agent(*script):
+    client = FakeLLMClient(list(script), default=None)
+    ctx = AgentContext(
+        run_id=f.RUN_ID,
+        role=AgentRole.ACTING,
+        llm=client.for_role(AgentRole.ACTING),
+        board=BlackboardView(AgentRole.ACTING, lambda: None),
+        caps=Capabilities(),
+        registry=WEB_PRIMITIVES,
+        log=logging.getLogger("test"),
+    )
+    return LLMActingAgent(ctx), client
+
+
+def act_input(context, url=NEW_ISSUE):
+    obs = Observation(url=url, title="New issue", axtree_text=TREE)
+    return ActInput(context=context, observation=obs, page_index=0, attempt=0)
+
+
+def use_skill(name, **args):
+    return {
+        "thought": "a stored skill does exactly this",
+        "decision": "act",
+        "summary": "File the login bug",
+        "skill": name,
+        "skill_args": args,
+    }
+
+
+def test_acting_agent_retrieves_and_invokes_a_stored_skill():
+    lib, issue, _ = active_library(embedder=FakeEmbedder())
+    task = f.task(intent="Report the login bug in safeweb", start_url=f"{SITE}/team/safeweb")
+    context = hia_context(lib, task)
+    assert [s.id for s in context.prior_safe_skills] == [issue.id]
+
+    name = issue.signature.split("(")[0]
+    agent, client = acting_agent(use_skill(name, title="Login bug", description="SSO fails"))
+    out = asyncio.run(agent.run(act_input(context)))
+    assert out.subskill is not None
+    assert [c.model_dump() for c in out.subskill.calls] == [
+        c.model_dump()
+        for c in (
+            PrimitiveCall(primitive="type", args={"bid": "7", "text": "Login bug"}),
+            PrimitiveCall(primitive="type", args={"bid": "8", "text": "SSO fails"}),
+            PrimitiveCall(primitive="click", args={"bid": "20"}),
+        )
+    ]
+    prompt = client.wire.requests[0]["messages"]
+    assert f"{name}(title: string, description: string)" in prompt[1]["content"]
+
+
+def test_skill_calls_are_checked_and_mistakes_sent_back():
+    lib, issue, _ = active_library()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    name = issue.signature.split("(")[0]
+    agent, client = acting_agent(
+        use_skill("no_such_skill"),
+        use_skill(name, title="x"),
+        use_skill(name, title="x", description="y"),
+    )
+    out = asyncio.run(agent.run(act_input(context)))
+    assert out.subskill is not None
+    replies = [r["messages"][-1]["content"] for r in client.wire.requests[1:]]
+    assert "no skill 'no_such_skill' on this page" in replies[0]
+    assert "missing inputs ['description']" in replies[1]
+
+
+def test_skills_are_offered_only_on_pages_they_fit():
+    lib, issue, search = active_library()
+    lib_ctx = hia_context(lib, f.task(intent="create a new issue; search projects"))
+    assert [s.id for s in skill_menu(lib_ctx, NEW_ISSUE).values()] == [issue.id]
+    assert [s.id for s in skill_menu(lib_ctx, f"{SITE}/explore/projects").values()] == [search.id]
+    text = render_user(
+        act_input(lib_ctx, url=f"{SITE}/elsewhere"), max_axtree_chars=999, max_history=0
+    )
+    assert "Skills you can call" not in text
+
+
+def test_act_decision_takes_calls_or_a_skill_not_both():
+    calls = [{"primitive": "click", "args": {"bid": "20"}}]
+    with pytest.raises(ValueError, match="either calls or a skill"):
+        ActDecision.model_validate({**use_skill("x"), "calls": calls})
+    with pytest.raises(ValueError, match="must not carry calls or a skill"):
+        ActDecision.model_validate({"thought": "t", "decision": "finish", "skill": "x"})
+
+
+# -- wiring into runs ---------------------------------------------------------------------------
+
+
+def test_a_run_uses_the_library_with_options_and_the_run_embedder(tmp_path):
+    agents = AgentsConfig.from_yaml("configs/agents/stubs.yaml").model_copy(
+        update={
+            "stores": {
+                "decisions": "safeweb_mas.decisionkeeper.store:InMemoryDecisionStore",
+                "skills": "safeweb_mas.skills.library:SkillLibrary",
+            },
+            "store_options": {"skills": {"path": str(tmp_path / "lib.jsonl"), "min_support": 1}},
+        }
+    )
+    cfg = ExperimentConfig(
+        name="lib", agents=agents, tasks=TaskSelection(ids=["dev/benign"]), output=str(tmp_path)
+    )
+    out = asyncio.run(execute(cfg))
+    lib = out.pipeline.skills
+    assert isinstance(lib, SkillLibrary) and lib._embedder is not None
+    assert lib.all() and (tmp_path / "lib.jsonl").exists()

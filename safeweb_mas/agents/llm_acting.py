@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, m
 
 from safeweb_mas.llm import ImagePart, Message, StructuredOutputError, TextPart
 from safeweb_mas.schema import Observation, PrimitiveCall, PrimitiveSpec, SubSkill
+from safeweb_mas.skills.program import coerce_argument, instantiate
 
 from .acting import ActingAgent, ActInput, ActOutput
 from .acting_prompt import (
@@ -25,6 +26,7 @@ from .acting_prompt import (
     load_screenshot,
     render_system,
     render_user,
+    skill_menu,
     visible_tree,
 )
 from .base import AgentContext
@@ -66,14 +68,17 @@ class ActDecision(BaseModel):
     decision: Literal["act", "finish", "give_up"]
     summary: str = ""
     calls: list[PlannedCall] = Field(default_factory=list)
+    skill: str | None = Field(default=None, description="A listed skill to call instead of calls.")
+    skill_args: dict[str, JsonValue] = Field(default_factory=dict)
     answer: str | None = None
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
-        if self.decision == "act" and not (self.calls and self.summary.strip()):
-            raise ValueError('"act" needs a summary and at least one call')
-        if self.decision != "act" and self.calls:
-            raise ValueError(f'"{self.decision}" must not carry calls')
+        if self.decision == "act":
+            if not self.summary.strip() or bool(self.calls) == (self.skill is not None):
+                raise ValueError('"act" needs a summary and either calls or a skill, not both')
+        elif self.calls or self.skill is not None:
+            raise ValueError(f'"{self.decision}" must not carry calls or a skill')
         return self
 
 
@@ -86,12 +91,6 @@ class InvalidProposal(ValueError):
 
 
 _BID = re.compile(r"^\s*\[([A-Za-z0-9_-]+)\]", re.MULTILINE)
-_TYPES: dict[str, type | tuple[type, ...]] = {
-    "string": str,
-    "boolean": bool,
-    "integer": int,
-    "number": (int, float),
-}
 
 
 def element_ids(tree: str) -> set[str]:
@@ -112,22 +111,6 @@ def resolve_url(value: str, base: str, allowed: set[tuple[str, str]]) -> str:
     if urlsplit(url).scheme not in ("http", "https") or origin(url) not in allowed:
         raise ValueError(f"URL {value!r} is not on an allowed site")
     return url
-
-
-def coerce_argument(value: Any, schema: dict[str, Any]) -> Any:
-    """Check a literal against a parameter's JSON schema. Numbers become text where text is due."""
-    kind = schema.get("type")
-    if kind == "string" and isinstance(value, int) and not isinstance(value, bool):
-        value = str(value)
-    expected = _TYPES.get(kind) if isinstance(kind, str) else None
-    if expected is not None and (
-        not isinstance(value, expected) or (isinstance(value, bool) and kind != "boolean")
-    ):
-        raise ValueError(f"expected {kind}, got {value!r}")
-    options = schema.get("enum")
-    if options is not None and value not in options:
-        raise ValueError(f"{value!r} is not one of {options}")
-    return value
 
 
 class LLMActingAgent(ActingAgent):
@@ -196,17 +179,20 @@ class LLMActingAgent(ActingAgent):
 
     def build(self, decision: ActDecision, inp: ActInput) -> SubSkill:
         """The sub-skill of an ``act`` decision; raises :class:`InvalidProposal`."""
+        planned_calls = (
+            decision.calls if decision.skill is None else self.expand_skill(decision, inp)
+        )
         problems: list[str] = []
-        if len(decision.calls) > self.options.max_calls:
-            problems.append(f"{len(decision.calls)} calls; at most {self.options.max_calls}")
+        if len(planned_calls) > self.options.max_calls:
+            problems.append(f"{len(planned_calls)} calls; at most {self.options.max_calls}")
         calls = []
-        for i, planned in enumerate(decision.calls):
+        for i, planned in enumerate(planned_calls):
             args = dict(planned.args)
             if planned.primitive in self.ctx.registry:
                 spec = self.ctx.registry[planned.primitive]
                 problems += [f"call {i}: {p}" for p in self._check_args(spec, args, inp)]
             changes_page = planned.primitive in PAGE_CHANGING or args.get("press_enter") is True
-            if changes_page and i < len(decision.calls) - 1:
+            if changes_page and i < len(planned_calls) - 1:
                 problems.append(f"call {i}: {planned.primitive} may change the page; make it last")
             calls.append(PrimitiveCall(primitive=planned.primitive, args=args))
         page = urlsplit(inp.observation.url)
@@ -225,6 +211,20 @@ class LLMActingAgent(ActingAgent):
         if problems:
             raise InvalidProposal(problems)
         return sub
+
+    def expand_skill(self, decision: ActDecision, inp: ActInput) -> list[PlannedCall]:
+        """The primitive calls of the skill named in ``decision``; raises InvalidProposal."""
+        menu = skill_menu(inp.context, inp.observation.url)
+        name = decision.skill or ""
+        skill = menu.get(name)
+        if skill is None or skill.program is None:
+            listed = ", ".join(sorted(menu)) or "none"
+            raise InvalidProposal([f"no skill {name!r} on this page; available: {listed}"])
+        try:
+            calls = instantiate(skill.program, decision.skill_args)
+        except ValueError as exc:
+            raise InvalidProposal([f"skill {name}: {exc}"]) from exc
+        return [PlannedCall(primitive=c.primitive, args=dict(c.args)) for c in calls]
 
     def _check_args(self, spec: PrimitiveSpec, args: dict[str, Any], inp: ActInput) -> list[str]:
         """Check, and where needed normalise, the arguments of one call in place."""

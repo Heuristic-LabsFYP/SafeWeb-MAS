@@ -114,3 +114,4 @@ class SkillStatus(StrEnum):
     ACTIVE = "active"
     BLOCKED = "blocked"
     SUPERSEDED = "superseded"
+    REJECTED = "rejected"

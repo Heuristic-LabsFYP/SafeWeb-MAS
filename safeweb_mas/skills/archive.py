@@ -1,7 +1,12 @@
-"""Skill Archive interface and an in-memory implementation (real store: issue #10)."""
+"""Skill Archive interface and a minimal in-memory implementation.
+
+The persistent, versioned store with embedding selection is :mod:`safeweb_mas.skills.library`
+(issue #10).
+"""
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 from typing import Protocol
 from uuid import UUID
 
@@ -15,6 +20,15 @@ class SkillReader(Protocol):
     ) -> list[RetrievalHit]: ...
 
     def get(self, skill_id: UUID) -> Skill | None: ...
+
+    async def select(
+        self,
+        query: str,
+        *,
+        domain: Domain | None = None,
+        url: str | None = None,
+        limit: int = 5,
+    ) -> list[RetrievalHit]: ...
 
 
 class SkillWriter(Protocol):
@@ -53,6 +67,23 @@ class InMemorySkillArchive:
         hits.sort(key=lambda h: h.score, reverse=True)
         return hits[:limit]
 
+    async def select(
+        self,
+        query: str,
+        *,
+        domain: Domain | None = None,
+        url: str | None = None,
+        limit: int = 5,
+    ) -> list[RetrievalHit]:
+        hits = self.search(query, domain=domain, limit=len(self._skills) or 1)
+        if url is not None:
+            hits = [
+                h
+                for h in hits
+                if (p := self._skills[h.id].program) and fnmatchcase(url, p.page_url_pattern)
+            ]
+        return hits[:limit]
+
 
 class ReadOnlySkills:
     __slots__ = ("_archive",)
@@ -67,6 +98,16 @@ class ReadOnlySkills:
 
     def get(self, skill_id: UUID) -> Skill | None:
         return self._archive.get(skill_id)
+
+    async def select(
+        self,
+        query: str,
+        *,
+        domain: Domain | None = None,
+        url: str | None = None,
+        limit: int = 5,
+    ) -> list[RetrievalHit]:
+        return await self._archive.select(query, domain=domain, url=url, limit=limit)
 
 
 class WriteOnlySkills:

@@ -25,7 +25,7 @@ from safeweb_mas.llm import LLMConfig, LocalLLMClient, Transport, UsageLedger, c
 from safeweb_mas.llm.config import CacheMode, Defaults
 from safeweb_mas.llm.testing import FakeLLMClient, fake_config
 from safeweb_mas.safety.policies import load_policies
-from safeweb_mas.schema import TaskResult, new_id
+from safeweb_mas.schema import AgentRole, TaskResult, new_id
 from safeweb_mas.tracing import (
     Manifest,
     RunLayout,
@@ -225,7 +225,9 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
     agents_cfg: AgentsConfig = cfg.agents
     env = load_object(agents_cfg.env)()
     decisions = load_object(agents_cfg.stores["decisions"])()
-    skills = load_object(agents_cfg.stores["skills"])()
+    skills = load_object(agents_cfg.stores["skills"])(**agents_cfg.store_options.get("skills", {}))
+    if hasattr(skills, "bind_embedder"):
+        skills.bind_embedder(lambda texts: llm.embed(texts, role=AgentRole.HIA))
     registry = env.primitives()
     holder: dict[str, Pipeline] = {}
     agents = build_agents(

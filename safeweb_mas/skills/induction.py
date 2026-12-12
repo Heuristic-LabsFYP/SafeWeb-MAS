@@ -26,7 +26,7 @@ import ast
 import json
 import keyword
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any, Literal
@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from safeweb_mas.agents.acting_prompt import render_primitive, shorten, untrusted
 from safeweb_mas.agents.base import AgentContext
-from safeweb_mas.agents.llm_acting import PAGE_CHANGING, coerce_argument
+from safeweb_mas.agents.llm_acting import PAGE_CHANGING
 from safeweb_mas.decisionkeeper.writer import dominant_action_type
 from safeweb_mas.llm import Message, RoleBoundClient, StructuredOutputError
 from safeweb_mas.schema import (
@@ -55,6 +55,7 @@ from safeweb_mas.schema import (
 )
 
 from .filter_save import FilterInput, SkillFilterAndSave, render_program, render_signature
+from .program import coerce_argument, instantiate
 
 log = logging.getLogger(__name__)
 
@@ -196,30 +197,6 @@ class InductionReply(BaseModel):
 
 
 # -- 3. static checks ---------------------------------------------------------------------------
-
-
-def instantiate(sub: SubSkill, values: Mapping[str, Any]) -> tuple[PrimitiveCall, ...]:
-    """The concrete calls of ``sub`` with its inputs bound to ``values``.
-
-    This is how a stored skill is called. It supports programs whose references are all inputs,
-    which covers everything induction produces from the web primitives. Raises ValueError.
-    """
-    missing = sorted(set(sub.inputs) - set(values))
-    extra = sorted(set(values) - set(sub.inputs))
-    if missing or extra:
-        raise ValueError(f"missing inputs {missing}, unknown inputs {extra}")
-    bound = {k: coerce_argument(v, sub.inputs[k]) for k, v in values.items()}
-    calls = []
-    for i, call in enumerate(sub.calls):
-        if call.when is not None:
-            raise ValueError(f"call {i} is conditional; it needs runtime outputs")
-        args = dict(call.args)
-        for param, ref in call.refs.items():
-            if not isinstance(ref, InputRef):
-                raise ValueError(f"call {i} reads an earlier output; it needs runtime outputs")
-            args[param] = bound[ref.name]
-        calls.append(PrimitiveCall(primitive=call.primitive, args=args))
-    return tuple(calls)
 
 
 def _changes_page(call: PrimitiveCall) -> bool:

@@ -70,6 +70,9 @@ class AgentsConfig(BaseModel):
             "skills": "safeweb_mas.skills.archive:InMemorySkillArchive",
         }
     )
+    store_options: dict[str, dict[str, Any]] = Field(
+        default_factory=dict, description="Keyword arguments for each store, by store name."
+    )
     env: str = "safeweb_mas.env.scripted:ScriptedEnv"
     policies: PolicySet | str = Field(
         default=DEFAULT_POLICIES, description="Safety policy file, or its contents once resolved."

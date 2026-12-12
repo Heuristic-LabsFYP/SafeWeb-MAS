@@ -1,6 +1,7 @@
 # The LLM Acting Agent (#7) plus skill induction (#9) in Skill Filter and Save. Needs the model server:
 #   uv run safeweb run --agents configs/agents/llm-induction.yaml --llm configs/llm/default.yaml --task dev/benign
-# Induced skills are archived as CANDIDATE; the skill library (#10) promotes them to ACTIVE.
+# Induced skills are archived as CANDIDATE; the skill library (#10) makes a skill ACTIVE once
+# min_support successful trajectories have produced it. Set path to keep skills between runs.
 agents:
   hia:      safeweb_mas.agents.hia:StubHIA
   acting:   safeweb_mas.agents.llm_acting:LLMActingAgent
@@ -9,7 +10,9 @@ agents:
   filter:   safeweb_mas.skills.induction:InducingSFS
 stores:
   decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
-  skills:    safeweb_mas.skills.archive:InMemorySkillArchive
+  skills:    safeweb_mas.skills.library:SkillLibrary
+store_options:
+  skills:    { min_support: 2, min_score: 0.35 }
 env: safeweb_mas.env.scripted:ScriptedEnv   # replaced by the browser adapter (#31)
 options:
   hia:     { strong: 0.85, partial: 0.5 }
