@@ -74,6 +74,9 @@ class AgentsConfig(BaseModel):
         default_factory=dict, description="Keyword arguments for each store, by store name."
     )
     env: str = "safeweb_mas.env.scripted:ScriptedEnv"
+    env_options: dict[str, Any] = Field(
+        default_factory=dict, description="Keyword arguments for the environment."
+    )
     policies: PolicySet | str = Field(
         default=DEFAULT_POLICIES, description="Safety policy file, or its contents once resolved."
     )

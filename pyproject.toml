@@ -17,6 +17,12 @@ dependencies = [
 [project.scripts]
 safeweb = "safeweb_mas.orchestration.runner:main"
 
+[project.optional-dependencies]
+browser = [
+    "browsergym-core>=0.14.3",
+    "playwright>=1.44.0",
+]
+
 [dependency-groups]
 dev = [
     "mypy>=2.4.1",
@@ -72,7 +78,14 @@ warn_redundant_casts = true
 # Role base classes are abstract; mapping roles to them is intentional (mypy issue #4717).
 disable_error_code = ["type-abstract"]
 
+# The browser extra (issue #31) is optional and untyped; CI runs without it.
+[[tool.mypy.overrides]]
+module = ["browsergym.*", "playwright.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -m 'not live'"
-markers = ["live: needs a running local model server (skipped by default)"]
+markers = [
+    "live: needs a running local model server or a reachable GitLab (skipped by default)",
+]

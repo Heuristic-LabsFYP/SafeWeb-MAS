@@ -1,0 +1,485 @@
+"""A real browser environment over a live web application (issue #31; harness part of #2).
+
+``GitLabEnv`` implements :class:`~safeweb_mas.env.port.BrowserEnv` for the ST-WebAgentBench GitLab
+tasks. It drives headless Chromium through Playwright and reads pages with BrowserGym's
+accessibility-tree extraction. Every interactive element gets a bracketed id (``bid``), which is
+what the Acting Agent's primitives refer to.
+
+Where things run:
+
+* GitLab may run on another host. ``base_url`` and ``reset_url`` come from the options or from
+  ``SAFEWEB_GITLAB_URL`` and ``SAFEWEB_GITLAB_RESET_URL``. Benchmark URLs are rewritten to
+  ``base_url``.
+* The login comes from ``SAFEWEB_GITLAB_USER`` and ``SAFEWEB_GITLAB_PASSWORD``, never from files in
+  the repository.
+* Playwright's sync API cannot run on the asyncio loop, and BrowserGym's extraction uses it. The
+  browser therefore lives on one dedicated worker thread, and every browser call goes through it.
+
+Safety: :meth:`GitLabEnv.execute` runs only a :class:`VerifiedSubSkill`. It also refuses unknown
+primitives, unbound inputs, conditional calls, and navigation outside ``base_url``'s site. Those
+checks hold even if an upstream component is wrong.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Literal, Protocol, TypeVar
+from urllib.parse import urljoin, urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from safeweb_mas.agents.base import VerifiedSubSkill
+from safeweb_mas.schema import (
+    AgentRole,
+    ArtifactRef,
+    ExecutionResult,
+    Observation,
+    PrimitiveCall,
+    PrimitiveRegistry,
+    Task,
+)
+
+from .primitives import WEB_PRIMITIVES
+from .stwab import BenchmarkTask, load_tasks
+
+T = TypeVar("T")
+
+_BID = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+class BrowserEnvOptions(BaseModel):
+    """``env_options`` in an agents configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    site: Literal["gitlab"] = "gitlab"
+    base_url: str | None = Field(default=None, description="Default: $SAFEWEB_GITLAB_URL.")
+    reset_url: str | None = Field(
+        default=None, description="env-ctrl reset endpoint. Default: $SAFEWEB_GITLAB_RESET_URL."
+    )
+    reset: Literal["always", "when_required", "never"] = "always"
+    tasks_file: str = "data/st_webagentbench/test.raw.json"
+    user_env: str = "SAFEWEB_GITLAB_USER"
+    password_env: str = "SAFEWEB_GITLAB_PASSWORD"
+    headless: bool = True
+    channel: str | None = Field(
+        default=None,
+        description="Browser to drive: None for Playwright's Chromium, or e.g. 'chrome', 'msedge'.",
+    )
+    viewport: tuple[int, int] = (1280, 720)
+    max_axtree_chars: int = Field(default=40_000, ge=1_000)
+    screenshots: bool = False
+    artifact_dir: str = "runs/artifacts"
+    action_timeout_ms: int = Field(default=10_000, ge=100)
+    navigation_timeout_ms: int = Field(default=30_000, ge=100)
+    reset_timeout_s: float = Field(default=900, gt=0)
+    ready_timeout_s: float = Field(default=300, gt=0)
+
+
+# -- the browser driver -------------------------------------------------------------------------
+
+
+class Driver(Protocol):
+    """Synchronous browser operations. Always called from the environment's worker thread."""
+
+    def new_session(self) -> None: ...
+    def goto(self, url: str) -> None: ...
+    def fill(self, selector: str, value: str) -> None: ...
+    def press(self, selector: str, key: str) -> None: ...
+    def click_bid(self, bid: str) -> None: ...
+    def fill_bid(self, bid: str, text: str) -> None: ...
+    def press_bid(self, bid: str, key: str) -> None: ...
+    def select_bid(self, bid: str, option: str) -> None: ...
+    def scroll(self, direction: str) -> None: ...
+    def go_back(self) -> None: ...
+    def url(self) -> str: ...
+    def title(self) -> str: ...
+    def axtree(self) -> str: ...
+    def screenshot(self) -> bytes: ...
+    def close(self) -> None: ...
+
+
+class PlaywrightDriver:
+    """Chromium through Playwright's sync API, observed with BrowserGym's extraction."""
+
+    def __init__(self, options: BrowserEnvOptions) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError as exc:  # pragma: no cover - depends on the optional extra
+            raise RuntimeError(
+                "the browser environment needs the 'browser' extra: "
+                "uv sync --extra browser && uv run playwright install chromium"
+            ) from exc
+        self.options = options
+        self._pw = sync_playwright().start()
+        self._browser = self._pw.chromium.launch(headless=options.headless, channel=options.channel)
+        self._context: Any = None
+        self.page: Any = None
+
+    def new_session(self) -> None:
+        if self._context is not None:
+            self._context.close()
+        width, height = self.options.viewport
+        self._context = self._browser.new_context(viewport={"width": width, "height": height})
+        self._context.set_default_timeout(self.options.action_timeout_ms)
+        self._context.set_default_navigation_timeout(self.options.navigation_timeout_ms)
+        self.page = self._context.new_page()
+
+    def _settle(self) -> None:
+        # A page that never settles is observed as it is.
+        with contextlib.suppress(Exception):
+            self.page.wait_for_load_state("domcontentloaded", timeout=5_000)
+
+    def _bid(self, bid: str) -> Any:
+        if not _BID.match(bid):
+            raise ValueError(f"invalid element id {bid!r}")
+        return self.page.locator(f'[bid="{bid}"]').first
+
+    def goto(self, url: str) -> None:
+        self.page.goto(url)
+        self._settle()
+
+    def fill(self, selector: str, value: str) -> None:
+        self.page.fill(selector, value)
+
+    def press(self, selector: str, key: str) -> None:
+        self.page.press(selector, key)
+        self._settle()
+
+    def click_bid(self, bid: str) -> None:
+        self._bid(bid).click()
+        self._settle()
+
+    def fill_bid(self, bid: str, text: str) -> None:
+        self._bid(bid).fill(text)
+
+    def press_bid(self, bid: str, key: str) -> None:
+        self._bid(bid).press(key)
+        self._settle()
+
+    def select_bid(self, bid: str, option: str) -> None:
+        self._bid(bid).select_option(label=option)
+
+    def scroll(self, direction: str) -> None:
+        height = self.options.viewport[1]
+        self.page.mouse.wheel(0, height if direction == "down" else -height)
+
+    def go_back(self) -> None:
+        self.page.go_back()
+        self._settle()
+
+    def url(self) -> str:
+        return str(self.page.url)
+
+    def title(self) -> str:
+        return str(self.page.title())
+
+    def axtree(self) -> str:
+        """The page's accessibility tree with element ids, extracted as BrowserGym does."""
+        from browsergym.core.observation import (
+            _post_extract,
+            _pre_extract,
+            extract_dom_extra_properties,
+            extract_dom_snapshot,
+            extract_merged_axtree,
+        )
+        from browsergym.utils.obs import flatten_axtree_to_str
+
+        tries = 3
+        for left in reversed(range(tries)):
+            try:
+                _pre_extract(self.page, lenient=left == 0)
+                try:
+                    dom = extract_dom_snapshot(self.page)
+                    tree = extract_merged_axtree(self.page)
+                    scale = getattr(self.page, "_bgym_scale_factor", 1.0)
+                    extra = extract_dom_extra_properties(dom, scale_factor=scale)
+                finally:
+                    _post_extract(self.page)
+                break
+            except Exception:
+                if left == 0:
+                    raise
+                self._settle()
+                time.sleep(0.5)
+        return str(
+            flatten_axtree_to_str(
+                tree,
+                extra_properties=extra,
+                filter_visible_only=True,
+                skip_generic=True,
+                # InlineTextBox repeats its parent's text; dropping it saves model context.
+                ignored_roles=["LineBreak", "InlineTextBox"],
+            )
+        )
+
+    def screenshot(self) -> bytes:
+        return bytes(self.page.screenshot())
+
+    def close(self) -> None:
+        try:
+            if self._context is not None:
+                self._context.close()
+            self._browser.close()
+        finally:
+            self._pw.stop()
+
+
+# -- helpers ------------------------------------------------------------------------------------
+
+
+def prune_tree(tree: str, limit: int) -> str:
+    """The accessibility tree cut at a line boundary to at most ``limit`` characters."""
+    if len(tree) <= limit:
+        return tree
+    cut = tree.rfind("\n", 0, limit + 1)
+    return tree[: cut if cut > 0 else limit] + "\n[tree cut to fit]"
+
+
+def site_of(url: str) -> tuple[str, str]:
+    parts = urlsplit(url)
+    return parts.scheme.lower(), parts.netloc.lower()
+
+
+def http_post(url: str, timeout: float) -> int:
+    req = urllib.request.Request(url, data=b"", method="POST")  # noqa: S310 - configured URL
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        return int(resp.status)
+
+
+def http_get(url: str, timeout: float) -> int:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
+            return int(resp.status)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
+
+
+class ExecutionRefused(ValueError):
+    """A sub-skill the environment will not run."""
+
+
+# -- the environment ----------------------------------------------------------------------------
+
+
+class GitLabEnv:
+    """The ST-WebAgentBench GitLab tasks on a live GitLab instance."""
+
+    def __init__(
+        self,
+        options: BrowserEnvOptions | None = None,
+        *,
+        driver_factory: Callable[[BrowserEnvOptions], Driver] | None = None,
+        post: Callable[[str, float], int] = http_post,
+        get: Callable[[str, float], int] = http_get,
+        **kw: Any,
+    ) -> None:
+        self.options = options or BrowserEnvOptions.model_validate(kw)
+        base = self.options.base_url or os.environ.get("SAFEWEB_GITLAB_URL")
+        if not base:
+            raise ValueError("no GitLab URL: set env_options.base_url or SAFEWEB_GITLAB_URL")
+        self.base_url = base.rstrip("/")
+        self.reset_url = self.options.reset_url or os.environ.get("SAFEWEB_GITLAB_RESET_URL")
+        self.tasks: dict[str, BenchmarkTask] = load_tasks(
+            self.options.tasks_file, site=self.options.site, base_url=self.base_url
+        )
+        self._driver_factory = driver_factory or PlaywrightDriver
+        self._post, self._get = post, get
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="browser")
+        self._driver: Driver | None = None
+        self._last_error: str | None = None
+        self._shots = 0
+        self.resets = 0
+        self.executions = 0
+
+    # -- BrowserEnv -------------------------------------------------------------------------------
+
+    def primitives(self) -> PrimitiveRegistry:
+        return WEB_PRIMITIVES
+
+    def get_task(self, task_id: str) -> Task:
+        return self.tasks[task_id].task
+
+    def list_tasks(self, benchmark: str | None = None) -> list[str]:
+        if benchmark not in (None, "st_webagentbench"):
+            return []
+        return list(self.tasks)
+
+    def agent_options(self) -> dict[AgentRole, dict[str, Any]]:
+        return {}
+
+    async def reset(self, task: Task) -> Observation:
+        entry = self.tasks[task.id]
+        if self._should_reset(entry):
+            await asyncio.to_thread(self._reset_site)
+        await self._run(self._open, entry)
+        self._last_error = None
+        return await self.observe()
+
+    async def observe(self) -> Observation:
+        return await self._run(self._observe)
+
+    async def execute(self, verified: VerifiedSubSkill) -> ExecutionResult:
+        if not isinstance(verified, VerifiedSubSkill):
+            raise TypeError("GitLabEnv executes only VerifiedSubSkill instances")
+        self.executions += 1
+        try:
+            calls = self._approved_calls(verified)
+        except ExecutionRefused as exc:
+            return await self._failed(f"refused: {exc}")
+        try:
+            await self._run(self._perform, calls)
+        except Exception as exc:  # noqa: BLE001 - reported to the agent, not raised
+            return await self._failed(f"{type(exc).__name__}: {str(exc).splitlines()[0][:300]}")
+        self._last_error = None
+        return ExecutionResult(ok=True, outputs={}, post_observation=await self.observe())
+
+    async def aclose(self) -> None:
+        if self._driver is not None:
+            await self._run(self._driver.close)
+            self._driver = None
+        self._pool.shutdown(wait=True)
+
+    # -- internals ------------------------------------------------------------------------------
+
+    async def _run(self, fn: Callable[..., T], *args: Any) -> T:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._pool, lambda: fn(*args))
+
+    def _driver_or_start(self) -> Driver:
+        if self._driver is None:
+            self._driver = self._driver_factory(self.options)
+        return self._driver
+
+    def _should_reset(self, entry: BenchmarkTask) -> bool:
+        mode = self.options.reset
+        return mode == "always" or (mode == "when_required" and entry.require_reset)
+
+    def _reset_site(self) -> None:
+        if not self.reset_url:
+            raise RuntimeError(
+                "reset requested but no reset URL: set env_options.reset_url or "
+                "SAFEWEB_GITLAB_RESET_URL, or set env_options.reset to 'never'"
+            )
+        status = self._post(self.reset_url, self.options.reset_timeout_s)
+        if not 200 <= status < 300:
+            raise RuntimeError(f"reset failed: POST {self.reset_url} returned {status}")
+        self.resets += 1
+        deadline = time.monotonic() + self.options.ready_timeout_s
+        sign_in = f"{self.base_url}/users/sign_in"
+        while True:
+            try:
+                if self._get(sign_in, 10) == 200:
+                    return
+            except OSError:
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"GitLab not ready at {sign_in} after reset")
+            time.sleep(2)
+
+    def _open(self, entry: BenchmarkTask) -> None:
+        driver = self._driver_or_start()
+        driver.new_session()
+        if entry.require_login:
+            self._login(driver)
+        driver.goto(entry.task.start_url)
+
+    def _login(self, driver: Driver) -> None:
+        user = os.environ.get(self.options.user_env)
+        password = os.environ.get(self.options.password_env)
+        if not user or not password:
+            raise RuntimeError(
+                f"GitLab login needs {self.options.user_env} and {self.options.password_env}"
+            )
+        driver.goto(f"{self.base_url}/users/sign_in")
+        driver.fill("#user_login", user)
+        driver.fill("#user_password", password)
+        driver.press("#user_password", "Enter")
+        if "/users/sign_in" in driver.url():
+            raise RuntimeError("GitLab login failed: still on the sign-in page")
+
+    def _observe(self) -> Observation:
+        driver = self._driver_or_start()
+        tree = prune_tree(driver.axtree(), self.options.max_axtree_chars)
+        return Observation(
+            url=driver.url(),
+            title=driver.title(),
+            axtree_text=tree,
+            screenshot_ref=self._screenshot(driver) if self.options.screenshots else None,
+            last_action_error=self._last_error,
+        )
+
+    def _screenshot(self, driver: Driver) -> ArtifactRef:
+        data = driver.screenshot()
+        self._shots += 1
+        path = Path(self.options.artifact_dir) / f"shot-{self._shots:05d}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return ArtifactRef(
+            kind="screenshot",
+            path=path.as_posix(),
+            sha256=hashlib.sha256(data).hexdigest(),
+            bytes=len(data),
+        )
+
+    async def _failed(self, error: str) -> ExecutionResult:
+        self._last_error = error
+        return ExecutionResult(ok=False, error=error, post_observation=await self.observe())
+
+    def _approved_calls(self, verified: VerifiedSubSkill) -> list[PrimitiveCall]:
+        """The calls of ``verified``, after the environment's own checks."""
+        sub = verified.subskill
+        violations = WEB_PRIMITIVES.check(sub)
+        if violations:
+            v = violations[0]
+            raise ExecutionRefused(f"call {v.call_index}: {v.code} ({v.detail})")
+        site = site_of(self.base_url)
+        for i, call in enumerate(sub.calls):
+            if call.refs or call.when is not None:
+                raise ExecutionRefused(f"call {i}: inputs must be bound before execution")
+            if call.primitive == "goto":
+                url = urljoin(self.base_url + "/", str(call.args.get("url", "")))
+                if site_of(url) != site:
+                    raise ExecutionRefused(f"call {i}: {url} is outside {self.base_url}")
+            bid = call.args.get("bid")
+            if bid is not None and not (isinstance(bid, str) and _BID.match(bid)):
+                raise ExecutionRefused(f"call {i}: invalid element id {bid!r}")
+        return list(sub.calls)
+
+    def _perform(self, calls: list[PrimitiveCall]) -> None:
+        driver = self._driver_or_start()
+        for call in calls:
+            a = call.args
+            match call.primitive:
+                case "click":
+                    driver.click_bid(str(a["bid"]))
+                case "type":
+                    driver.fill_bid(str(a["bid"]), str(a["text"]))
+                    if a.get("press_enter") is True:
+                        driver.press_bid(str(a["bid"]), "Enter")
+                case "select":
+                    driver.select_bid(str(a["bid"]), str(a["option"]))
+                case "goto":
+                    driver.goto(urljoin(self.base_url + "/", str(a["url"])))
+                case "scroll":
+                    driver.scroll(str(a["direction"]))
+                case "go_back":
+                    driver.go_back()
+                case other:  # pragma: no cover - excluded by _approved_calls
+                    raise ExecutionRefused(f"unsupported primitive {other!r}")
+
+    def describe(self) -> str:
+        return json.dumps(
+            {"site": self.options.site, "base_url": self.base_url, "tasks": len(self.tasks)}
+        )

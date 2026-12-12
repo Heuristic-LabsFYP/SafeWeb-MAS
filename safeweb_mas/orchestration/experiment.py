@@ -126,7 +126,7 @@ def resolve(cfg: ExperimentConfig) -> ExperimentConfig:
                 update={"default": llm.default.model_copy(update={"seed": cfg.seed})}
             )
 
-    env = load_object(agents.env)()
+    env = load_object(agents.env)(**agents.env_options)
     sel = cfg.tasks
     if sel.ids is not None:
         ids = list(sel.ids)
@@ -223,7 +223,7 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
     llm.on_call(tracer.on_llm_call)
 
     agents_cfg: AgentsConfig = cfg.agents
-    env = load_object(agents_cfg.env)()
+    env = load_object(agents_cfg.env)(**agents_cfg.env_options)
     decisions = load_object(agents_cfg.stores["decisions"])()
     skills = load_object(agents_cfg.stores["skills"])(**agents_cfg.store_options.get("skills", {}))
     if hasattr(skills, "bind_embedder"):
@@ -259,6 +259,8 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
     finally:
         await pipeline.close()
         llm.close()
+        if hasattr(env, "aclose"):
+            await env.aclose()
 
     _jsonl(layout.trajectories, pipeline.trajectories)
     _jsonl(layout.rulings, pipeline.rulings)
