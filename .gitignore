@@ -28,3 +28,6 @@ htmlcov/
 .cache/
 runs/
 models/
+
+# Benchmark data, downloaded rather than vendored (see docs/browser-env.md)
+data/

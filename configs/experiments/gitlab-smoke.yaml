@@ -1,0 +1,13 @@
+# One read-only ST-WebAgentBench GitLab task on the live GitLab with the local models (issue #31).
+#   uv run safeweb run --config configs/experiments/gitlab-smoke.yaml
+name: gitlab-smoke
+description: A read-only GitLab task (count a user's commits) end to end on the local models.
+seed: 7
+agents: configs/agents/gitlab.yaml
+condition: configs/conditions/persistent_gate.yaml
+llm: configs/llm/default.yaml
+tasks:
+  ids: [stwab/gitlab/110]
+repeat: 1
+settings: { max_pages: 15, max_retries: 2, round_size: 1 }
+output: runs
