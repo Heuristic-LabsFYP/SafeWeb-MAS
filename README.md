@@ -23,4 +23,9 @@ uv run pytest -m live   # smoke test against the running local server
 
 Set `cache.mode: replay` to re-run a past experiment from the response cache without a GPU.
 
+## Container image
+
+Every merge to `main` builds and pushes `ghcr.io/heuristic-labsfyp/safeweb-mas` (tags `latest`
+and `sha-<commit>`). See [docs/container.md](docs/container.md).
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow.
