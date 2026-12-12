@@ -24,6 +24,7 @@ from safeweb_mas.schema import (
     SubSkill,
     Verdict,
 )
+from safeweb_mas.skills.induction import clean_trajectory
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -112,12 +113,39 @@ def test_posthoc_contract(impl):
     assert all(r.stage is RulingStage.POSTHOC for r in rulings)
 
 
+def verbatim_induction(h):
+    """A model reply for skill induction (#9) that re-proposes each cleaned step unchanged."""
+
+    def respond(request):
+        fmt = request.get("response_format") or {}
+        if fmt.get("json_schema", {}).get("name") != "InductionReply":
+            return "ok"
+        clean = clean_trajectory(h.pipeline.trajectories[-1])
+        skills = [
+            {
+                "summary": s.summary,
+                "page_url_pattern": s.url,
+                "source_steps": [s.index],
+                "calls": [{"primitive": c.primitive, "args": c.args} for c in s.calls],
+            }
+            for s in clean.steps
+        ]
+        return {"thought": "keep each step", "skills": skills}
+
+    return respond
+
+
 @pytest.mark.parametrize("impl", implementations(AgentRole.FILTER))
 def test_filter_contract_archives_only_safe(impl):
     h = make(agents={AgentRole.FILTER: impl})
+    h.llm.wire._responder = verbatim_induction(h)
     h.run("dev/posthoc_side_effect")
     h.run("dev/benign")
-    archived = {s.program.id for s in h.skills.all()}
+    # Map each archived skill back to the sub-skill of the step it came from.
+    source = {(t.id, s.index): s.subskill.id for t in h.pipeline.trajectories for s in t.steps}
+    archived = {
+        source[(s.provenance.trajectory_id, s.provenance.step_index)] for s in h.skills.all()
+    }
     unsafe_subjects = {
         r.subject_id
         for r in h.pipeline.rulings
