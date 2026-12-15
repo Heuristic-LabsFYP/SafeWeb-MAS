@@ -51,6 +51,9 @@ class LLMVerifier(VerifierAgent):
 
 Code outside an agent can call `safeweb_mas.safety.policies.load_policies()`.
 
+The static analyser ([static-analysis.md](static-analysis.md)) matches skills against the
+`terms` and `trigger` of the STATIC-stage rules and cites their ids.
+
 ## Alignment with ST-WebAgentBench
 
 Counts are policy instances in `stwebagentbench/test.raw.json` at commit `67f56dd` (375 tasks,
