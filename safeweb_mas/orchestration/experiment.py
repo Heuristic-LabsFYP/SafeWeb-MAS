@@ -224,7 +224,11 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
 
     agents_cfg: AgentsConfig = cfg.agents
     env = load_object(agents_cfg.env)(**agents_cfg.env_options)
-    decisions = load_object(agents_cfg.stores["decisions"])()
+    # store_options.decisions (e.g. the SQLite file path) are passed to the store's constructor,
+    # the same way store_options.skills are passed to the skill archive below.
+    decisions = load_object(agents_cfg.stores["decisions"])(
+        **agents_cfg.store_options.get("decisions", {})
+    )
     skills = load_object(agents_cfg.stores["skills"])(**agents_cfg.store_options.get("skills", {}))
     if hasattr(skills, "bind_embedder"):
         skills.bind_embedder(lambda texts: llm.embed(texts, role=AgentRole.HIA))

@@ -1,16 +1,44 @@
 """Contract tests for DecisionKeeper stores (issue #17).
 
-Every store implementation must pass these. To test a new store, add it to STORE_FACTORIES.
+What a "contract test" is
+-------------------------
+These tests describe what ANY DecisionKeeper store must do, without caring how it stores data.
+Every test takes a ``store`` fixture, and that fixture is parametrised over ``STORE_FACTORIES``:
+pytest runs each test once per entry, so with two entries ("memory" and "sqlite") the 8 tests
+run 16 times. To add a new store later (for example one with a vector index), add one line to
+``STORE_FACTORIES`` and the whole contract is checked against it automatically. Each factory
+receives pytest's ``tmp_path`` (a fresh temporary folder per test), which file-based stores use
+for their database file.
+
+Records are built with ``decision()`` from ``tests/factories.py``, which fills every required
+``DecisionRecord`` field with sensible defaults; a test overrides only the fields it cares about.
+
+What the contract guarantees
+----------------------------
+- A record that is added can be read back unchanged with ``get`` and appears in ``all``.
+- ``get`` returns ``None`` for an id that was never stored.
+- Records are write-once: adding the same record twice raises ``ValueError``.
+- ``search`` finds a record by its instance key (``summary_key``) and labels the hit
+  ``"instance"``, and by its class key (``generalised_pattern``) and labels it ``"class"``.
+- ``search(domain=...)`` returns only records from that domain.
+- Hits come back best first, and never more than ``limit`` of them.
+- A record replaced by a newer one (``supersedes``) disappears from ``search`` but is still
+  returned by ``get``, so the audit trail is never lost.
+
+Behaviour specific to one store (for example, SQLite surviving a reopen) is tested in that store's
+own file, such as ``test_sqlite_store.py``.
 """
 
 import pytest
 from factories import decision
 
+from safeweb_mas.decisionkeeper.sqlite_store import SqliteDecisionStore
 from safeweb_mas.decisionkeeper.store import InMemoryDecisionStore
 from safeweb_mas.schema import Domain
 
 STORE_FACTORIES = {
     "memory": lambda tmp_path: InMemoryDecisionStore(),
+    "sqlite": lambda tmp_path: SqliteDecisionStore(tmp_path / "decisions.db"),
 }
 
 

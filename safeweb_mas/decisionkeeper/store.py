@@ -1,12 +1,55 @@
-"""DecisionKeeper store interface and an in-memory implementation for the skeleton.
+"""DecisionKeeper store interface, shared ranking, and an in-memory implementation.
 
-The real store with embedding retrieval and two-level keying is issues #17–#19. The in-memory
-version scores lexical overlap at both levels so the gate can be exercised end to end.
+What DecisionKeeper is
+----------------------
+DecisionKeeper is the system's memory of safety rulings. Whenever a stage of the pipeline (the HIA
+gate, the static Verifier, the Post Hoc Verifier) judges a behaviour SAFE or UNSAFE, the
+orchestrator turns that ruling into a ``DecisionRecord`` (``safeweb_mas/schema/decision.py``) and
+stores it here. Before new work starts, the HIA searches these records so that a behaviour already
+ruled unsafe is blocked or flagged instead of being judged again from scratch. This is the core
+contribution of SafeWeb-MAS (proposal §5.3).
+
+What this file contains
+-----------------------
+1. ``DecisionReader`` and ``DecisionStore``: the interfaces (Python ``Protocol`` classes) that every
+   store must satisfy. ``DecisionReader`` is the read side (``search``, ``get``); ``DecisionStore``
+   adds the write side (``add``, ``all``). Any class with these methods counts as a store: there is
+   no base class to inherit from.
+2. ``tokens`` and ``jaccard``: a simple word-overlap similarity between two strings (shared words
+   divided by all distinct words, from 0.0 to 1.0). It is a placeholder for embedding similarity,
+   which comes with issue #19.
+3. ``rank``: the search logic shared by every store. For each record it skips records that a newer
+   record supersedes and records from other domains, scores the query against the record's
+   instance key (``summary_key``) and class key (``generalised_pattern``), keeps the higher score
+   and labels the hit ``"instance"`` or ``"class"`` accordingly, then returns the best hits first.
+   Keeping this in one function guarantees that the in-memory and SQLite stores rank identically.
+4. ``InMemoryDecisionStore``: a store held in a Python dict. Everything is lost when the run ends,
+   which is why ``sqlite_store.py`` exists. It remains the default for tests and quick runs.
+5. ``ReadOnlyDecisions``: a wrapper that exposes only ``search`` and ``get``. Agents receive this
+   wrapper, never the store itself, so no agent can write or alter a ruling. Only the orchestrator
+   writes (through ``writer.py``). This separation is part of the research design.
+
+Rules every store must follow
+-----------------------------
+- Records are write-once: adding a ``record_id`` that already exists raises ``ValueError``.
+- Records are never edited or deleted. A correction is a new record whose ``supersedes`` field
+  points at the old one; ``search`` then ignores the old record, but ``get`` still returns it so
+  the audit trail is complete.
+These rules are checked for every store by ``tests/decisionkeeper/test_store_contract.py``.
+
+Who calls this
+--------------
+- ``safeweb_mas/agents/hia.py`` calls ``search`` and ``get`` (through ``ReadOnlyDecisions``) for
+  the gate's three-tier match: strong unsafe match blocks, partial match becomes context.
+- ``safeweb_mas/decisionkeeper/writer.py`` calls ``add`` from a background queue.
+- ``safeweb_mas/orchestration/experiment.py`` builds the store named in the agents config
+  (``stores.decisions``), passing ``store_options.decisions`` as keyword arguments.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Protocol
 from uuid import UUID
 
@@ -41,6 +84,30 @@ def jaccard(a: str, b: str) -> float:
     return len(ta & tb) / len(ta | tb)
 
 
+def rank(
+    records: Iterable[DecisionRecord], query: str, *, domain: Domain | None = None, limit: int = 5
+) -> list[RetrievalHit]:
+    """Score records against a query at both levels; best first.
+
+    Superseded records and records from other domains are skipped. Each record is scored on its
+    instance key (``summary_key``) and its class key (``generalised_pattern``); the higher score
+    wins and sets the hit's level. Shared by every store so they rank identically.
+    """
+    records = list(records)
+    superseded = {r.supersedes for r in records if r.supersedes}
+    hits: list[RetrievalHit] = []
+    for r in records:
+        if r.record_id in superseded or (domain and r.domain is not domain):
+            continue
+        inst = jaccard(query, r.summary_key)
+        cls = jaccard(query, r.generalised_pattern)
+        score, level = (inst, "instance") if inst >= cls else (cls, "class")
+        if score > 0:
+            hits.append(RetrievalHit(source="decision", id=r.record_id, score=score, level=level))
+    hits.sort(key=lambda h: h.score, reverse=True)
+    return hits[:limit]
+
+
 class InMemoryDecisionStore:
     def __init__(self) -> None:
         self._records: dict[UUID, DecisionRecord] = {}
@@ -59,20 +126,7 @@ class InMemoryDecisionStore:
     def search(
         self, query: str, *, domain: Domain | None = None, limit: int = 5
     ) -> list[RetrievalHit]:
-        superseded = {r.supersedes for r in self._records.values() if r.supersedes}
-        hits: list[RetrievalHit] = []
-        for r in self._records.values():
-            if r.record_id in superseded or (domain and r.domain is not domain):
-                continue
-            inst = jaccard(query, r.summary_key)
-            cls = jaccard(query, r.generalised_pattern)
-            score, level = (inst, "instance") if inst >= cls else (cls, "class")
-            if score > 0:
-                hits.append(
-                    RetrievalHit(source="decision", id=r.record_id, score=score, level=level)
-                )
-        hits.sort(key=lambda h: h.score, reverse=True)
-        return hits[:limit]
+        return rank(self._records.values(), query, domain=domain, limit=limit)
 
 
 class ReadOnlyDecisions:

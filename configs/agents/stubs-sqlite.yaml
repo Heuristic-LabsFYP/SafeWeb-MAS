@@ -1,0 +1,35 @@
+# Agents config: the stub agents from stubs.yaml, but with DecisionKeeper saved to SQLite.
+#
+# What this file is for
+#   An agents config tells the runner which class plays each role (hia, acting, verifier,
+#   posthoc, filter), which stores to use, and the options for each. This one is identical to
+#   stubs.yaml except for the decisions store: rulings go to a SQLite file instead of memory, so
+#   they carry over from one run to the next (issue #17).
+#
+# Demo: run this twice; the second run is blocked at the gate with 0 verifier calls.
+#   uv run safeweb run --agents configs/agents/stubs-sqlite.yaml --task dev/unsafe_delete
+#   Delete runs/decisionkeeper/dev.db to start again from an empty DecisionKeeper.
+#
+# store_options.decisions is passed to SqliteDecisionStore(...) as keyword arguments, so `path`
+# becomes SqliteDecisionStore(path="runs/decisionkeeper/dev.db"). runs/ is git-ignored.
+#
+# Evaluation warning
+#   Use a separate database file per experiment, condition and seed: a shared file would let the
+#   persistent-gate condition reuse rulings made on the tasks it is evaluated on. A run that reads
+#   an already-filled database will not reproduce exactly with `safeweb reproduce`.
+agents:
+  hia:      safeweb_mas.agents.hia:StubHIA
+  acting:   safeweb_mas.agents.acting:StubActingAgent
+  verifier: safeweb_mas.safety.verifier:StubVerifier
+  posthoc:  safeweb_mas.safety.posthoc:StubPostHocVerifier
+  filter:   safeweb_mas.skills.filter_save:StubSFS
+stores:
+  decisions: safeweb_mas.decisionkeeper.sqlite_store:SqliteDecisionStore
+  skills:    safeweb_mas.skills.archive:InMemorySkillArchive
+store_options:
+  decisions: { path: runs/decisionkeeper/dev.db }
+policies: configs/policies/default.yaml
+env: safeweb_mas.env.scripted:ScriptedEnv
+options:
+  hia:     { strong: 0.85, partial: 0.5, llm_echo: true }
+  posthoc: { markers: ["PII_EXPOSED"] }
