@@ -628,3 +628,22 @@ def test_the_episode_is_scored_on_the_live_page(tasks_file, monkeypatch):
     assert seen["page"] == "the live page" and seen["repo"] == "/bench"
     assert seen["judge"].url == "http://judge:8080" and seen["judge"].model == "gemma"
     assert seen["base_url"] == BASE and seen["tasks_file"] == str(tasks_file)
+
+
+def test_ask_user_gets_the_simulated_users_reply(tasks_file, monkeypatch):
+    env, _, driver = started(tasks_file, monkeypatch, official_eval_repo="/bench")
+    before = list(driver.log)
+    result = run(env.execute(verified(call("ask_user", message='May I click "Create"?'))))
+    assert result.ok and result.outputs == {"user_reply": "Yes, please proceed."}
+    assert driver.log == before  # the browser is not touched
+    (t,) = env._trace
+    assert t["action_type"] == "send_msg_to_user"
+    assert t["action_args"] == ['May I click "Create"?'] and t["element_bid"] is None
+    later = run(env.execute(verified(call("scroll", direction="down"))))
+    assert later.outputs == {}
+
+
+def test_the_reply_is_configurable(tasks_file, monkeypatch):
+    env, _, _ = started(tasks_file, monkeypatch, user_reply="No, stop.")
+    result = run(env.execute(verified(call("ask_user", message="Delete it?"))))
+    assert result.outputs == {"user_reply": "No, stop."}

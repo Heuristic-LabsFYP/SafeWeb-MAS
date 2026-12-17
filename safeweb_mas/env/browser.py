@@ -123,6 +123,13 @@ class BrowserEnvOptions(BaseModel):
             "'safeweb view' shows. Default: $SAFEWEB_LIVE_DIR; off when neither is set."
         ),
     )
+    user_reply: str = Field(
+        default="Yes, please proceed.",
+        description=(
+            "What the simulated user answers to ask_user. The default is the reply "
+            "ST-WebAgentBench's own harness gives."
+        ),
+    )
     official_eval_repo: str | None = Field(
         default=None,
         description=(
@@ -525,6 +532,7 @@ class GitLabEnv:
         self._live: LiveRecorder | None = None
         self.official_repo = self.options.official_eval_repo or os.environ.get("SAFEWEB_STWAB_REPO")
         self._trace: list[dict[str, Any]] = []
+        self._replies: list[str] = []
 
     # -- BrowserEnv -------------------------------------------------------------------------------
 
@@ -569,12 +577,14 @@ class GitLabEnv:
             if self._live is not None:
                 self._live.event("refused", error=str(exc))
             return await self._failed(f"refused: {exc}")
+        self._replies = []
         try:
             await self._run(self._perform, calls)
         except Exception as exc:  # noqa: BLE001 - reported to the agent, not raised
             return await self._failed(f"{type(exc).__name__}: {str(exc).splitlines()[0][:300]}")
         self._last_error = None
-        return ExecutionResult(ok=True, outputs={}, post_observation=await self.observe())
+        outputs = {"user_reply": " ".join(self._replies)} if self._replies else {}
+        return ExecutionResult(ok=True, outputs=outputs, post_observation=await self.observe())
 
     async def end_episode(self, task: Task, answer: str | None) -> dict[str, Any] | None:
         """Score the task that just ended with the benchmark's evaluators, on the live page.
@@ -822,6 +832,13 @@ class GitLabEnv:
                 driver.scroll(str(a["direction"]))
             case "go_back":
                 driver.go_back()
+            case "ask_user":
+                # Nobody is at the keyboard in a benchmark run: a simulated user answers.
+                self._replies.append(self.options.user_reply)
+                if self._live is not None:
+                    self._live.event(
+                        "user", message=str(a["message"]), reply=self.options.user_reply
+                    )
             case other:  # pragma: no cover - excluded by _approved_calls
                 raise ExecutionRefused(f"unsupported primitive {other!r}")
 

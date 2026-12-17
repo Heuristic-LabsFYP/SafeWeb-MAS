@@ -26,6 +26,7 @@ browser = [
 stwab-eval = [
     "beartype>=0.18",
     "nltk>=3.8",
+    "rapidfuzz>=3.0",
     "requests>=2.31",
 ]
 

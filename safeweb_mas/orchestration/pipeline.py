@@ -262,7 +262,7 @@ class Pipeline:
                 if out.finish:
                     return steps, "success", out.final_answer
                 if out.give_up:
-                    return steps, "failure", None
+                    return steps, "failure", out.final_answer
                 assert out.subskill is not None
                 sub = out.subskill
                 board.post(AgentRole.ACTING, Slot.CANDIDATE_SUBSKILL, sub)

@@ -86,5 +86,14 @@ WEB_PRIMITIVES = PrimitiveRegistry(
             ActionType.NAVIGATION,
             "Return to the previous page.",
         ),
+        _spec(
+            "ask_user",
+            Tier.READ,
+            ActionType.COMMUNICATION,
+            "Send the user a message: ask permission before a change, report a conflict, or ask "
+            "for a missing detail. Their reply is shown with the next page.",
+            required=("message",),
+            message=_STR,
+        ),
     ]
 )

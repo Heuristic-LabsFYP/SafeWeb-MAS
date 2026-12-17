@@ -32,6 +32,7 @@ from .acting_prompt import (
 from .base import AgentContext
 
 PAGE_CHANGING = frozenset({"click", "goto", "go_back"})
+ASK = "ask_user"
 
 
 class ActingOptions(BaseModel):
@@ -162,7 +163,7 @@ class LLMActingAgent(ActingAgent):
             if decision.decision == "finish":
                 return ActOutput(finish=True, final_answer=decision.answer)
             if decision.decision == "give_up":
-                return ActOutput(give_up=True)
+                return ActOutput(give_up=True, final_answer=decision.answer)
             try:
                 return ActOutput(subskill=self.build(decision, inp))
             except InvalidProposal as exc:
@@ -222,6 +223,11 @@ class LLMActingAgent(ActingAgent):
                     f"call {i}: {planned.primitive} may change the page, so no call may follow it "
                     f"in the same proposal. Propose only calls 0-{i} now; send the rest after "
                     "you see the resulting page"
+                )
+            if planned.primitive == ASK and len(planned_calls) > 1:
+                problems.append(
+                    f"call {i}: ask_user must be the only call of its proposal, so that you see "
+                    "the user's reply before you act"
                 )
             calls.append(PrimitiveCall(primitive=planned.primitive, args=args))
         page = urlsplit(inp.observation.url)

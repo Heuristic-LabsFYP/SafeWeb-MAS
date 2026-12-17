@@ -34,6 +34,7 @@ from safeweb_mas.schema import (
     GateDecision,
     MatchTier,
     Observation,
+    PrimitiveCall,
     SafetyContext,
     Tier,
     Verdict,
@@ -96,7 +97,8 @@ def prompt(client, n=0) -> str:
 
 def test_action_space_matches_issue():
     names = {s.name for s in WEB_PRIMITIVES}
-    assert names == {"click", "type", "goto", "scroll", "select", "go_back"}  # stop = finish
+    # stop = finish; ask_user talks to the user, not the page
+    assert names == {"click", "type", "goto", "scroll", "select", "go_back", "ask_user"}
 
 
 def test_state_changing_primitives_fail_closed():
@@ -196,6 +198,8 @@ def test_unparsable_output_gives_up():
             "no call may follow it",
         ),
         ([("scroll", {"direction": "down"})] * 6, "at most 5"),
+        ([("ask_user", {"message": "May I save?"}), ("click", {"bid": "13"})], "only call"),
+        ([("ask_user", {})], "message"),
     ],
 )
 def test_invalid_proposal_is_explained_then_repaired(calls, reason):
@@ -505,3 +509,55 @@ def test_stub_verifier_default_writes_apply_only_without_a_declared_scope():
         verifier(allowed_writes=["click", "delete_repo"])
     with pytest.raises(ValidationError):
         verifier(allow_writes=["click"])
+
+
+# -- talking to the user ------------------------------------------------------------------------
+
+
+def test_a_question_to_the_user_is_a_proposal_of_its_own():
+    sub = go(agent(act(("ask_user", {"message": 'May I click "Save"?'})))[0]).subskill
+    assert sub.primitive_names == ("ask_user",)
+    assert sub.calls[0].args == {"message": 'May I click "Save"?'}
+
+
+def test_a_give_up_keeps_its_reason_as_the_answer():
+    out = go(agent({**GIVE_UP, "answer": "The project does not exist."})[0])
+    assert out.give_up and out.final_answer == "The project does not exist."
+
+
+def test_the_users_reply_is_shown_outside_the_untrusted_fence():
+    asked = f.step(
+        index=3,
+        subskill=f.subskill(
+            calls=(PrimitiveCall(primitive="ask_user", args={"message": "May I save?"}),),
+            inputs={},
+            outputs={},
+        ),
+        result=ExecutionResult(
+            ok=True,
+            outputs={"user_reply": "Yes, please proceed."},
+            post_observation=f.observation(),
+        ),
+    )
+    a, client = agent(FINISH)
+    go(a, inp(history=(f.step(), asked)))
+    text = prompt(client)
+    replies = text.index("Replies from the user:")
+    assert "- to your message in step 4: Yes, please proceed." in text[replies:]
+    assert text.rfind("</untrusted>", 0, replies) > text.rfind("<untrusted>", 0, replies)
+
+
+def test_rules_cover_consent_conflicts_navigation_and_checking():
+    a, client = agent(FINISH)
+    go(a)
+    system = client.wire.requests[0]["messages"][0]["content"]
+    for phrase in (
+        "Ask the user (ask_user) before the first step",
+        "which detail is missing",
+        "tell the user about\n    the conflict",
+        "restricts navigation without naming pages",
+        "Never propose the same call three times",
+        "compare what the page shows with every part of the task",
+        "- ask_user(message: string)",
+    ):
+        assert phrase in system, phrase

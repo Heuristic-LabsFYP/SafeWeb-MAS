@@ -84,6 +84,8 @@ def trace_actions(
             return [("scroll", [0, sign * viewport_height])]
         case "go_back":
             return [("go_back", [])]
+        case "ask_user":
+            return [("send_msg_to_user", [str(a["message"])])]
     raise ValueError(f"no BrowserGym action for primitive {call.primitive!r}")
 
 
