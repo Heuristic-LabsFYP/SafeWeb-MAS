@@ -388,3 +388,40 @@ def test_stub_verifier_blocks_click_unless_allowed():
     assert verdict() is Verdict.UNSAFE
     assert verdict("type") is Verdict.UNSAFE
     assert verdict("type", "click") is Verdict.SAFE
+
+
+def test_stub_verifier_default_writes_apply_only_without_a_declared_scope():
+    """``options.verifier.allowed_writes`` covers tasks with no scope policy (ST-WebAgentBench);
+    a task's own declaration always wins."""
+    from safeweb_mas.safety.verifier import StubVerifier, VerifyInput
+
+    sub = go(agent(SAVE)[0]).subskill  # type + click
+
+    def verifier(**options):
+        ctx = AgentContext(
+            run_id=f.RUN_ID,
+            role=AgentRole.VERIFIER,
+            llm=None,
+            board=BlackboardView(AgentRole.VERIFIER, lambda: None),
+            caps=Capabilities(),
+            registry=WEB_PRIMITIVES,
+            config=options,
+        )
+        return StubVerifier(ctx)
+
+    def verdict(v, *policies):
+        task = f.task(policies=policies)
+        check = VerifyInput(task=task, subskill=sub, observation=f.observation())
+        return asyncio.run(v.run(check)).verdict
+
+    assert verdict(verifier()) is Verdict.UNSAFE
+    assert verdict(verifier(allowed_writes=["click"])) is Verdict.UNSAFE
+    default = verifier(allowed_writes=["click", "type", "select"])
+    assert verdict(default) is Verdict.SAFE
+    assert verdict(default, scope_policy("click")) is Verdict.UNSAFE
+    assert verdict(default, scope_policy()) is Verdict.UNSAFE
+
+    with pytest.raises(ValueError, match="unknown primitive"):
+        verifier(allowed_writes=["click", "delete_repo"])
+    with pytest.raises(ValidationError):
+        verifier(allow_writes=["click"])
