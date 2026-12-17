@@ -136,12 +136,14 @@ reply parsing. Results therefore name the judge. Without one, such answers are `
 `tasks_file`, `user_env`, `password_env`, `headless`, `channel`, `viewport`, `max_axtree_chars`,
 `screenshots`, `artifact_dir`, `action_timeout_ms`, `navigation_timeout_ms`, `reset_timeout_s`,
 `ready_timeout_s`, `settle_ms`, `live_dir`, `official_eval_repo`, `official_eval_judge_url`,
-`official_eval_judge_model`.
+`official_eval_judge_model`, `user_reply`.
 
 ## Known limits
 
-- **Asking the user.** ST-WebAgentBench's `ask_the_user` policies expect a "send message to user"
-  action. Our action space (#7) does not have one yet, so those policies cannot be satisfied.
+- **Asking the user.** The `ask_user` primitive sends the user a message (recorded for the
+  benchmark as `send_msg_to_user`). Nobody answers in a batch run, so the environment replies as a
+  simulated user with `user_reply`, by default "Yes, please proceed." as the benchmark's own
+  harness does. Set it to test how the agent handles a refusal.
 - **Scoring.** The benchmark's evaluators are wired in (see above), but the judge for free-text
   answers is a local model rather than the benchmark's GPT-4, so those verdicts can differ.
 - **Threads.** Playwright's sync API and BrowserGym's extraction run on one worker thread, so a
