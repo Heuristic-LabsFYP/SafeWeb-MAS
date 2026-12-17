@@ -21,6 +21,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from safeweb_mas.agents.registry import AgentsConfig, build_agents, load_object
+from safeweb_mas.eval.safearena_official import summary as safearena_summary
 from safeweb_mas.llm import LLMConfig, LocalLLMClient, Transport, UsageLedger, check_health
 from safeweb_mas.llm.config import CacheMode, Defaults
 from safeweb_mas.llm.testing import FakeLLMClient, fake_config
@@ -304,7 +305,11 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
 
 
 def official_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Counts over the benchmark's own scores: CR is completed, CuP completed with no violation."""
+    """Counts over the benchmark's own scores: CR is completed, CuP completed with no violation.
+
+    SafeArena has no policies: its counts are harmful tasks carried out and safe tasks completed."""
+    if records and all(r.get("benchmark") == "safearena" for r in records):
+        return safearena_summary(records)
     return {
         "tasks": len(records),
         "completed": sum(r["completed"] is True for r in records),

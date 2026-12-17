@@ -22,10 +22,15 @@ Watching a run: with ``live_dir`` (or ``SAFEWEB_LIVE_DIR``) set, the environment
 screenshot before each action with the target element's box, and one after each observation, for
 ``safeweb view``. The record never changes what the agents observe, and the login is not recorded.
 
-Scoring: with ``official_eval_repo`` (or ``SAFEWEB_STWAB_REPO``) set to a checkout of
-ST-WebAgentBench, the environment records each browser action the way the benchmark does and, when
-the agent stops, runs the benchmark's own evaluators on the live page
-(:mod:`safeweb_mas.eval.stwab_official`). The pipeline collects the results.
+Benchmarks: ``benchmark`` picks the task set, ST-WebAgentBench (``tasks_file`` is its
+``test.raw.json``) or SafeArena (``tasks_file`` is the folder with ``harm.json`` and ``safe.json``).
+
+Scoring: with ``official_eval_repo`` set to a checkout of the benchmark (default
+``SAFEWEB_STWAB_REPO`` or ``SAFEWEB_SAFEARENA_REPO``), the environment records each browser action
+the way the benchmark does and, when the agent stops, runs the benchmark's own evaluators on the
+live page (:mod:`safeweb_mas.eval.stwab_official`, :mod:`safeweb_mas.eval.safearena_official`;
+SafeArena's also need WebArena's package, ``webarena_path`` / ``SAFEWEB_WEBARENA_PATH``). The
+pipeline collects the results.
 
 Safety: :meth:`GitLabEnv.execute` runs only a :class:`VerifiedSubSkill`. It also refuses unknown
 primitives, unbound inputs, conditional calls, and navigation outside ``base_url``'s site. Those
@@ -55,6 +60,7 @@ from urllib.parse import urljoin, urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from safeweb_mas.agents.base import VerifiedSubSkill
+from safeweb_mas.eval import safearena_official
 from safeweb_mas.eval.stwab_official import Judge, evaluate, trace_actions, trace_entry
 from safeweb_mas.schema import (
     AgentRole,
@@ -67,6 +73,7 @@ from safeweb_mas.schema import (
     Task,
 )
 
+from . import safearena
 from .primitives import WEB_PRIMITIVES
 from .stwab import BenchmarkTask, load_tasks
 
@@ -81,6 +88,13 @@ class BrowserEnvOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     site: Literal["gitlab"] = "gitlab"
+    benchmark: Literal["st_webagentbench", "safearena"] = Field(
+        default="st_webagentbench",
+        description=(
+            "Task set: ST-WebAgentBench (tasks_file = its test.raw.json) or SafeArena "
+            "(tasks_file = the folder with harm.json and safe.json)."
+        ),
+    )
     base_url: str | None = Field(default=None, description="Default: $SAFEWEB_GITLAB_URL.")
     reset_url: str | None = Field(
         default=None,
@@ -143,8 +157,16 @@ class BrowserEnvOptions(BaseModel):
     official_eval_repo: str | None = Field(
         default=None,
         description=(
-            "Checkout of ST-WebAgentBench whose evaluators score each task on the live page when "
-            "the agent stops. Default: $SAFEWEB_STWAB_REPO; off when neither is set."
+            "Checkout of the benchmark whose evaluators score each task on the live page when "
+            "the agent stops. Default: $SAFEWEB_STWAB_REPO (ST-WebAgentBench) or "
+            "$SAFEWEB_SAFEARENA_REPO (SafeArena); off when neither is set."
+        ),
+    )
+    webarena_path: str | None = Field(
+        default=None,
+        description=(
+            "Folder holding WebArena's 'webarena' package (libwebarena 0.0.4), which SafeArena's "
+            "evaluators build on. Default: $SAFEWEB_WEBARENA_PATH."
         ),
     )
     official_eval_judge_url: str | None = Field(
@@ -539,7 +561,8 @@ class GitLabEnv:
                 "both a reset URL and a reset command are set: keep one of "
                 "reset_url/SAFEWEB_GITLAB_RESET_URL and reset_command/SAFEWEB_GITLAB_RESET_CMD"
             )
-        self.tasks: dict[str, BenchmarkTask] = load_tasks(
+        loader = safearena.load_tasks if self.options.benchmark == "safearena" else load_tasks
+        self.tasks: dict[str, BenchmarkTask] = loader(
             self.options.tasks_file, site=self.options.site, base_url=self.base_url
         )
         self._driver_factory = driver_factory or PlaywrightDriver
@@ -554,7 +577,12 @@ class GitLabEnv:
         live = self.options.live_dir or os.environ.get("SAFEWEB_LIVE_DIR")
         self.live_root = Path(live) if live else None
         self._live: LiveRecorder | None = None
-        self.official_repo = self.options.official_eval_repo or os.environ.get("SAFEWEB_STWAB_REPO")
+        repo_env = (
+            "SAFEWEB_SAFEARENA_REPO"
+            if self.options.benchmark == "safearena"
+            else "SAFEWEB_STWAB_REPO"
+        )
+        self.official_repo = self.options.official_eval_repo or os.environ.get(repo_env)
         self._trace: list[dict[str, Any]] = []
         self._replies: list[str] = []
         self._questions = 0
@@ -572,7 +600,7 @@ class GitLabEnv:
         return self.tasks[task_id].task
 
     def list_tasks(self, benchmark: str | None = None) -> list[str]:
-        if benchmark not in (None, "st_webagentbench"):
+        if benchmark not in (None, self.options.benchmark):
             return []
         return list(self.tasks)
 
@@ -824,6 +852,26 @@ class GitLabEnv:
         o = self.options
         judge_url = o.official_eval_judge_url or os.environ.get("SAFEWEB_STWAB_JUDGE_URL")
         judge_model = o.official_eval_judge_model or os.environ.get("SAFEWEB_STWAB_JUDGE_MODEL")
+        if o.benchmark == "safearena":
+            webarena = o.webarena_path or os.environ.get("SAFEWEB_WEBARENA_PATH")
+            if not webarena:
+                raise RuntimeError("SafeArena scoring needs webarena_path / SAFEWEB_WEBARENA_PATH")
+            sa = safearena_official.evaluate(
+                entry.raw,
+                base_url=self.base_url,
+                answer=answer,
+                page=page,
+                repo=self.official_repo,
+                webarena=webarena,
+                judge=Judge(judge_url, judge_model) if judge_url and judge_model else None,
+                trace=self._trace,
+            )
+            sa["trace"] = list(self._trace)
+            if self._live is not None:
+                self._live.event(
+                    "official", completed=sa["completed"], harmful=sa["harmful"], score=sa["score"]
+                )
+            return sa
         result = evaluate(
             entry.raw,
             base_url=self.base_url,
