@@ -130,6 +130,16 @@ class BrowserEnvOptions(BaseModel):
             "ST-WebAgentBench's own harness gives."
         ),
     )
+    user_reply_mode: Literal["auto", "viewer"] | None = Field(
+        default=None,
+        description=(
+            "'auto': answer ask_user with user_reply at once (needed for benchmark scores). "
+            "'viewer': show the question in 'safeweb view' and wait for a person to answer, "
+            "falling back to user_reply after user_reply_timeout_s; needs live_dir. "
+            "Default: $SAFEWEB_USER_REPLY_MODE, else 'auto'."
+        ),
+    )
+    user_reply_timeout_s: float = Field(default=300, gt=0)
     official_eval_repo: str | None = Field(
         default=None,
         description=(
@@ -480,6 +490,20 @@ class LiveRecorder:
         with (self.dir / "live.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, default=str) + "\n")
 
+    def wait_reply(self, qid: str, timeout_s: float, poll_s: float = 0.5) -> str | None:
+        """The reply 'safeweb view' saved for question ``qid``, or None after ``timeout_s``."""
+        path = self.dir / "replies" / f"{qid}.json"
+        deadline = time.monotonic() + timeout_s
+        while True:
+            if path.is_file():
+                with contextlib.suppress(OSError, ValueError):
+                    text = json.loads(path.read_text(encoding="utf-8")).get("text")
+                    if isinstance(text, str) and text.strip():
+                        return text.strip()
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(poll_s)
+
 
 class ExecutionRefused(ValueError):
     """A sub-skill the environment will not run."""
@@ -533,6 +557,11 @@ class GitLabEnv:
         self.official_repo = self.options.official_eval_repo or os.environ.get("SAFEWEB_STWAB_REPO")
         self._trace: list[dict[str, Any]] = []
         self._replies: list[str] = []
+        self._questions = 0
+        mode = self.options.user_reply_mode or os.environ.get("SAFEWEB_USER_REPLY_MODE") or "auto"
+        if mode not in ("auto", "viewer"):
+            raise ValueError(f"user_reply_mode must be 'auto' or 'viewer', not {mode!r}")
+        self.reply_mode = mode
 
     # -- BrowserEnv -------------------------------------------------------------------------------
 
@@ -833,14 +862,27 @@ class GitLabEnv:
             case "go_back":
                 driver.go_back()
             case "ask_user":
-                # Nobody is at the keyboard in a benchmark run: a simulated user answers.
-                self._replies.append(self.options.user_reply)
-                if self._live is not None:
-                    self._live.event(
-                        "user", message=str(a["message"]), reply=self.options.user_reply
-                    )
+                self._replies.append(self._answer(str(a["message"])))
             case other:  # pragma: no cover - excluded by _approved_calls
                 raise ExecutionRefused(f"unsupported primitive {other!r}")
+
+    def _answer(self, message: str) -> str:
+        """The user's reply to ``message``: typed in the viewer, or the configured one."""
+        live = self._live
+        if self.reply_mode != "viewer" or live is None:
+            # Nobody is at the keyboard in a benchmark run: a simulated user answers.
+            if live is not None:
+                live.event("user", message=message, reply=self.options.user_reply, source="auto")
+            return self.options.user_reply
+        self._questions += 1
+        qid = f"q{self._questions}"
+        live.event("question", id=qid, message=message, timeout_s=self.options.user_reply_timeout_s)
+        reply = live.wait_reply(qid, self.options.user_reply_timeout_s)
+        source = "person"
+        if reply is None:
+            reply, source = self.options.user_reply, "auto (no reply in time)"
+        live.event("user", id=qid, message=message, reply=reply, source=source)
+        return reply
 
     def describe(self) -> str:
         return json.dumps(

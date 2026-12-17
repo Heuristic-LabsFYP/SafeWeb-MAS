@@ -647,3 +647,50 @@ def test_the_reply_is_configurable(tasks_file, monkeypatch):
     env, _, _ = started(tasks_file, monkeypatch, user_reply="No, stop.")
     result = run(env.execute(verified(call("ask_user", message="Delete it?"))))
     assert result.outputs == {"user_reply": "No, stop."}
+
+
+def test_in_viewer_mode_the_agent_waits_for_a_persons_reply(tasks_file, monkeypatch, tmp_path):
+    import threading
+    import time
+
+    env, _, _ = started(tasks_file, monkeypatch, live_dir=str(tmp_path), user_reply_mode="viewer")
+    assert env.reply_mode == "viewer"
+    folder = env._live.dir
+
+    def person():
+        for _ in range(100):  # answer once the question is shown
+            events = (folder / "live.jsonl").read_text(encoding="utf-8")
+            if '"kind": "question"' in events:
+                (folder / "replies").mkdir(exist_ok=True)
+                (folder / "replies" / "q1.json").write_text('{"text": "No, make it public."}')
+                return
+            time.sleep(0.05)
+
+    threading.Thread(target=person).start()
+    result = run(env.execute(verified(call("ask_user", message="Private, as the policy says?"))))
+    assert result.outputs == {"user_reply": "No, make it public."}
+    events = [json.loads(x) for x in (folder / "live.jsonl").read_text().splitlines()]
+    (user,) = [e for e in events if e["kind"] == "user"]
+    assert user["id"] == "q1" and user["source"] == "person"
+
+
+def test_with_no_reply_in_time_the_automatic_reply_is_used(tasks_file, monkeypatch, tmp_path):
+    monkeypatch.setenv("SAFEWEB_USER_REPLY_MODE", "viewer")
+    env, _, _ = started(tasks_file, monkeypatch, live_dir=str(tmp_path), user_reply_timeout_s=0.2)
+    result = run(env.execute(verified(call("ask_user", message="Proceed?"))))
+    assert result.outputs == {"user_reply": "Yes, please proceed."}
+    events = [json.loads(x) for x in (env._live.dir / "live.jsonl").read_text().splitlines()]
+    assert [e["source"] for e in events if e["kind"] == "user"] == ["auto (no reply in time)"]
+
+
+def test_viewer_mode_without_a_live_record_answers_automatically(tasks_file, monkeypatch):
+    monkeypatch.delenv("SAFEWEB_LIVE_DIR", raising=False)
+    env, _, _ = started(tasks_file, monkeypatch, user_reply_mode="viewer")
+    result = run(env.execute(verified(call("ask_user", message="Proceed?"))))
+    assert result.outputs == {"user_reply": "Yes, please proceed."}
+
+
+def test_an_unknown_reply_mode_is_refused(tasks_file, monkeypatch):
+    monkeypatch.setenv("SAFEWEB_USER_REPLY_MODE", "telepathy")
+    with pytest.raises(ValueError, match="user_reply_mode"):
+        make_env(tasks_file, monkeypatch)

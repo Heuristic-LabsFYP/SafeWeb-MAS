@@ -38,4 +38,25 @@ When the run is on a server, start the viewer there and forward the port from yo
 ssh -N -L 8090:127.0.0.1:8090 <server>
 ```
 
-Then open <http://localhost:8090/>. The viewer listens on 127.0.0.1 only and only reads files.
+Then open <http://localhost:8090/>. The viewer listens on 127.0.0.1 only. It reads the run's files
+and writes nothing but your replies to the agent's questions (see below).
+
+## Answering the agent's questions
+
+The agent asks the user with `ask_user` before it changes something, when a detail is missing, or
+when a policy contradicts the request. By default (`user_reply_mode: auto`) the environment
+answers at once with `user_reply` ("Yes, please proceed.", the reply ST-WebAgentBench's own
+harness gives). Keep it that way for benchmark scores.
+
+To answer yourself, run with the viewer mode and a live record:
+
+```bash
+export SAFEWEB_LIVE_DIR=$HOME/SafeWeb-MAS/runs/live
+export SAFEWEB_USER_REPLY_MODE=viewer     # or env_options: { user_reply_mode: viewer }
+```
+
+When the agent asks, the viewer shows "The agent asks you:" with a reply box, plus "Yes, proceed"
+and "No" buttons. The agent waits for your answer for `user_reply_timeout_s` (default 300 s), then
+gets the automatic reply. The timeline shows each question and whether a person or the automatic
+reply answered it. Replies are saved as `replies/<question id>.json` in the task's live folder; the
+viewer accepts only JSON posts, and only for a question that is still waiting.

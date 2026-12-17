@@ -8,7 +8,15 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from safeweb_mas.viewer import episode_items, list_sessions, make_handler, session_view
+from safeweb_mas.viewer import (
+    ReplyRefused,
+    episode_items,
+    list_sessions,
+    make_handler,
+    open_questions,
+    save_reply,
+    session_view,
+)
 
 T0 = "2026-12-17T01:00:00+00:00"
 
@@ -120,6 +128,68 @@ def test_http_server_serves_page_api_and_frames_only(roots):
         for bad in (f"/frames/{name}/live.jsonl", "/frames/../x.png", "/api/session?name=..%2Fx"):
             with pytest.raises(urllib.error.HTTPError):
                 urllib.request.urlopen(base + bad)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# -- answering the agent -------------------------------------------------------------------------
+
+
+def ask(live, name, *events):
+    with (live / name / "live.jsonl").open("a", encoding="utf-8") as fh:
+        for e in events:
+            fh.write(json.dumps({"at": T0, **e}) + "\n")
+
+
+def test_only_an_open_question_can_be_answered_once(roots):
+    live, _, name = roots
+    ask(live, name, {"kind": "question", "id": "q1", "message": "May I create it?"})
+    assert [q["id"] for q in open_questions(session_view(live, live, name)["live"])] == ["q1"]
+    path = save_reply(live, name, "q1", "  Yes, go ahead  ")
+    assert json.loads(path.read_text()) == {"text": "Yes, go ahead"}
+    with pytest.raises(ReplyRefused, match="already been answered"):
+        save_reply(live, name, "q1", "again")
+    ask(live, name, {"kind": "user", "id": "q1", "reply": "Yes, go ahead", "source": "person"})
+    for session, qid, text, reason in (
+        (name, "q1", "late", "not waiting"),
+        (name, "q9", "x", "not waiting"),
+        (name, "../q1", "x", "bad question id"),
+        ("../etc", "q1", "x", "bad session"),
+        (name, "q1", "   ", "empty"),
+        (name, "q1", "x" * 2001, "longer than"),
+        (name, "q1", 7, "empty"),
+    ):
+        with pytest.raises(ReplyRefused, match=reason):
+            save_reply(live, session, qid, text)
+
+
+def test_reply_endpoint_takes_json_only(roots):
+    live, runs, name = roots
+    ask(live, name, {"kind": "question", "id": "q1", "message": "Proceed?"})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(live, runs))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}/api/reply"
+
+    def post(body, ctype="application/json"):
+        data = json.dumps(body).encode() if ctype == "application/json" else body
+        req = urllib.request.Request(base, data=data, headers={"Content-Type": ctype})
+        try:
+            r = urllib.request.urlopen(req)
+            return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    try:
+        # A plain form post, which any web page could send, is refused.
+        assert post(b"session=x&id=q1&text=hi", "application/x-www-form-urlencoded")[0] == 415
+        assert post({"session": name, "id": "q2", "text": "hi"}) == (
+            400,
+            {"error": "that question is not waiting for a reply"},
+        )
+        assert post({"session": name, "id": "q1", "text": "No, stop."}) == (200, {"ok": True})
+        saved = json.loads((live / name / "replies" / "q1.json").read_text())
+        assert saved == {"text": "No, stop."}
     finally:
         server.shutdown()
         server.server_close()

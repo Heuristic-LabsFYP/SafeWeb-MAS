@@ -5,12 +5,17 @@ about to click or type into outlined) next to a timeline of what the agents did:
 thoughts and proposals, invalid proposals and their repairs, safety rulings, browser actions and
 errors, and the final answer.
 
-It reads two things and changes neither:
+It reads two things and changes neither (the one thing it writes is described below):
 
 * the live record ``GitLabEnv`` writes when ``live_dir`` / ``SAFEWEB_LIVE_DIR`` is set (one folder
   per task with ``live.jsonl`` and PNG frames), and
 * the episode logs of the runs (``<runs>/<experiment>/<run_id>/episodes/*.jsonl``), matched to a
   task by its id and start time.
+
+Answering the agent: when the environment runs with ``user_reply_mode: viewer``, the agent's
+``ask_user`` questions appear on the page with a reply box. A reply is saved as
+``<live task folder>/replies/<question id>.json``, which the environment is waiting for. Only a
+question that is still open can be answered, and only once.
 
 It binds to 127.0.0.1 by default. To watch a run on another machine, forward the port over SSH.
 """
@@ -28,6 +33,44 @@ from urllib.parse import parse_qs, urlsplit
 PAGE_FILE = Path(__file__).with_name("viewer_page.html")
 
 _NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+_QID = re.compile(r"^q[0-9]{1,6}$")
+MAX_REPLY = 2000
+
+
+class ReplyRefused(ValueError):
+    """A reply the viewer will not save."""
+
+
+def open_questions(live: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The agent's questions that have no reply yet, oldest first."""
+    answered = {e.get("id") for e in live if e.get("kind") == "user"}
+    return [e for e in live if e.get("kind") == "question" and e.get("id") not in answered]
+
+
+def save_reply(live_root: Path, session: Any, qid: Any, text: Any) -> Path:
+    """Save the reply to an open question of ``session`` for the waiting environment."""
+    if not (isinstance(session, str) and _NAME.match(session)):
+        raise ReplyRefused("bad session")
+    if not (isinstance(qid, str) and _QID.match(qid)):
+        raise ReplyRefused("bad question id")
+    if not isinstance(text, str) or not text.strip():
+        raise ReplyRefused("empty reply")
+    if len(text) > MAX_REPLY:
+        raise ReplyRefused(f"reply longer than {MAX_REPLY} characters")
+    folder = live_root / session
+    if not (folder / "live.jsonl").is_file():
+        raise ReplyRefused("no such session")
+    if qid not in {q.get("id") for q in open_questions(_read_jsonl(folder / "live.jsonl"))}:
+        raise ReplyRefused("that question is not waiting for a reply")
+    replies = folder / "replies"
+    replies.mkdir(exist_ok=True)
+    path = replies / f"{qid}.json"
+    if path.exists():
+        raise ReplyRefused("that question has already been answered")
+    tmp = replies / f".{qid}.tmp"
+    tmp.write_text(json.dumps({"text": text.strip()}), encoding="utf-8")
+    tmp.replace(path)  # the environment never sees a half-written reply
+    return path
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -216,6 +259,28 @@ def make_handler(live_root: Path, runs_root: Path) -> type[BaseHTTPRequestHandle
                 self._send(200, path.read_bytes(), "image/png", cache=True)
             else:
                 self._json({"error": "not found"}, 404)
+
+        def do_POST(self) -> None:
+            if urlsplit(self.path).path != "/api/reply":
+                self._json({"error": "not found"}, 404)
+                return
+            # JSON only: a page on another site cannot send this without the browser asking
+            # this server first, and it never agrees.
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                self._json({"error": "expected application/json"}, 415)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 4 * MAX_REPLY:
+                    raise ReplyRefused("bad length")
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
+                    raise ReplyRefused("expected an object")
+                save_reply(live_root, body.get("session"), body.get("id"), body.get("text"))
+            except (ReplyRefused, ValueError) as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json({"ok": True})
 
     return Handler
 

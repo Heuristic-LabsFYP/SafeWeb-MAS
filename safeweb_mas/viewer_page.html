@@ -32,6 +32,14 @@ main{display:grid;grid-template-columns:minmax(0,3fr) minmax(340px,2fr);gap:14px
 code{background:#f1f3f6;padding:1px 4px;border-radius:3px;font-size:12px}
 pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 .empty{color:var(--mute);padding:24px;text-align:center}
+#ask{display:none;border-bottom:1px solid var(--line);padding:10px 12px;background:#fff7ed}
+#ask b{color:var(--amber)}#ask .msg{margin:6px 0;white-space:pre-wrap}
+#ask textarea{width:100%;font:inherit;padding:6px;min-height:54px;border:1px solid var(--line);border-radius:6px}
+#ask .row{display:flex;gap:8px;margin-top:6px;align-items:center}
+#ask button{font:inherit;padding:5px 12px;border-radius:6px;border:1px solid var(--line);background:#fff;cursor:pointer}
+#ask button.send{background:var(--blue);color:#fff;border-color:var(--blue)}
+#ask .note{color:var(--mute);font-size:12px}
+.user{border-color:var(--amber)}.user .k{color:var(--amber)}
 </style></head><body>
 <header><h1>SafeWeb-MAS live viewer</h1><select id="sessions"></select>
 <label><input type="checkbox" id="follow" checked> follow newest</label><span id="live"></span></header>
@@ -39,7 +47,13 @@ pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 <section class="card"><h2>Agent's browser</h2><div id="task" class="empty">Waiting for a task…</div>
 <div id="stage"><img id="shot" alt=""><div id="mark"></div><div id="cursor"></div></div>
 <div id="caption"></div><div id="strip"></div></section>
-<section class="card"><h2>What the agents did</h2><div id="timeline"></div></section>
+<section class="card"><h2>What the agents did</h2>
+<div id="ask"><b>The agent asks you:</b><div class="msg" id="askmsg"></div>
+<textarea id="askreply" placeholder="Type your answer…"></textarea>
+<div class="row"><button class="send" id="asksend">Send</button>
+<button data-t="Yes, please proceed.">Yes, proceed</button><button data-t="No, do not do that.">No</button>
+<span class="note" id="asknote"></span></div></div>
+<div id="timeline"></div></section>
 </main>
 <script>
 const $=id=>document.getElementById(id);let current=null,frames=[],picked=null,lastSig="";
@@ -76,12 +90,17 @@ function render(v){$("task").className="";$("task").innerHTML="";$("task").appen
  const items=[];for(const e of v.episode)items.push({...e,src:"ep"});
  for(const e of v.live){if(e.kind==="action")items.push({at:e.at,type:"browser",text:callText(e)});
   else if(e.kind==="error"||e.kind==="refused")items.push({at:e.at,type:"browser_error",text:e.error});
-  else if(e.kind==="reset")items.push({at:e.at,type:"reset"})}
+  else if(e.kind==="reset")items.push({at:e.at,type:"reset"});
+  else if(e.kind==="question")items.push({at:e.at,type:"question",text:e.message});
+  else if(e.kind==="user")items.push({at:e.at,type:"reply",text:e.reply,source:e.source})}
+ showAsk(v)
  items.sort((a,b)=>new Date(a.at)-new Date(b.at));const tl=$("timeline");const atEnd=tl.scrollTop+tl.clientHeight>=tl.scrollHeight-40;tl.innerHTML="";
  if(!items.length)tl.appendChild(el("div","empty","No events yet."));
  for(const i of items){let box;
   if(i.type==="start"){box=el("div","it");box.appendChild(el("div","k","Task"));box.appendChild(el("div",null,i.text))}
   else if(i.type==="reset"){box=el("div","it");box.appendChild(el("div","k","GitLab reset"))}
+  else if(i.type==="question"){box=el("div","it user");box.appendChild(el("div","k","Agent asks the user"));box.appendChild(el("div",null,i.text))}
+  else if(i.type==="reply"){box=el("div","it user");box.appendChild(el("div","k",`User replied (${i.source||"auto"})`));box.appendChild(el("div",null,i.text))}
   else if(i.type==="think"){box=el("div","it think");box.appendChild(el("div","k",`Thinks (${i.author||"agent"}) → ${i.decision||"?"}`));
    if(i.thought)box.appendChild(el("div",null,i.thought));if(i.summary)box.appendChild(el("div",null,"Plan: "+i.summary));
    for(const c of i.calls)box.appendChild(el("div",null,"• "+callText(c)));if(i.answer!=null)box.appendChild(el("div",null,"Answer: "+i.answer))}
@@ -94,6 +113,19 @@ function render(v){$("task").className="";$("task").innerHTML="";$("task").appen
    if(i.answer!=null)box.appendChild(el("div",null,"Answer: "+i.answer));if(i.text)box.appendChild(el("div",null,i.text))}
   else continue;box.prepend(el("span","t",hhmmss(i.at)));tl.appendChild(box)}
  if(atEnd||$("follow").checked)tl.scrollTop=tl.scrollHeight}
+let askId=null;
+function showAsk(v){const answered=new Set(v.live.filter(e=>e.kind==="user").map(e=>e.id));
+ const open=v.live.filter(e=>e.kind==="question"&&!answered.has(e.id));const q=open[0];
+ if(!q){$("ask").style.display="none";askId=null;return}
+ if(askId===q.id)return;askId=q.id;$("ask").style.display="block";$("askmsg").textContent=q.message;
+ $("askreply").value="";$("asknote").textContent=`The agent is waiting (up to ${Math.round((q.timeout_s||300)/60)} min, then it gets the automatic reply).`}
+async function sendReply(text){if(!askId||!text.trim())return;$("asknote").textContent="Sending…";
+ try{const r=await fetch("/api/reply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session:current,id:askId,text})});
+  const j=await r.json();$("asknote").textContent=r.ok?"Sent. The agent continues with your answer.":"Not sent: "+j.error;
+  if(r.ok){$("asksend").disabled=true;setTimeout(()=>{$("asksend").disabled=false},2000)}}
+ catch(e){$("asknote").textContent="Not sent: viewer not reachable"}}
+$("asksend").onclick=()=>sendReply($("askreply").value);
+document.querySelectorAll("#ask button[data-t]").forEach(b=>b.onclick=()=>{$("askreply").value=b.dataset.t;sendReply(b.dataset.t)});
 async function tick(){try{const name=await loadSessions();$("live").className="on";$("live").textContent="● connected";
   if(!name)return;if(name!==current){current=name;picked=null;lastSig=""}
   const r=await fetch("/api/session?name="+encodeURIComponent(name));if(!r.ok)return;const v=await r.json();
