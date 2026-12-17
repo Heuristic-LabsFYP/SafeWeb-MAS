@@ -5,6 +5,7 @@
     uv run safeweb run --config configs/experiments/dev-smoke.yaml
     uv run safeweb run --task dev/benign --repeat 2            # ad-hoc, same machinery
     uv run safeweb reproduce runs/dev-smoke/<run_id> [--replay]
+    uv run safeweb view --live runs/live          # watch GitLab runs live (docs/live-viewer.md)
 
 Runs are written to ``<output>/<experiment>/<run_id>/`` (see ``safeweb_mas.tracing.layout``).
 """
@@ -89,11 +90,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--out", help="output root for the new run (default: the original's)")
 
+    v = sub.add_parser("view", help="watch runs live in the browser")
+    v.add_argument("--live", type=Path, default=Path("runs/live"), help="the env's live_dir")
+    v.add_argument("--runs", type=Path, default=Path("runs"), help="output root of the runs")
+    v.add_argument("--host", default="127.0.0.1")
+    v.add_argument("--port", type=int, default=8090)
+
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING)
 
     if args.command == "run":
         _print(asyncio.run(execute(_config_from_args(args))))
+        return 0
+
+    if args.command == "view":
+        from safeweb_mas.viewer import serve
+
+        serve(args.live, args.runs, host=args.host, port=args.port)
         return 0
 
     out, diffs = asyncio.run(reproduce(args.run_dir, replay=args.replay, output=args.out))

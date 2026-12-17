@@ -18,6 +18,10 @@ Where things run:
 * Playwright's sync API cannot run on the asyncio loop, and BrowserGym's extraction uses it. The
   browser therefore lives on one dedicated worker thread, and every browser call goes through it.
 
+Watching a run: with ``live_dir`` (or ``SAFEWEB_LIVE_DIR``) set, the environment also saves a
+screenshot before each action with the target element's box, and one after each observation, for
+``safeweb view``. The record never changes what the agents observe, and the login is not recorded.
+
 Safety: :meth:`GitLabEnv.execute` runs only a :class:`VerifiedSubSkill`. It also refuses unknown
 primitives, unbound inputs, conditional calls, and navigation outside ``base_url``'s site. Those
 checks hold even if an upstream component is wrong.
@@ -38,6 +42,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar
 from urllib.parse import urljoin, urlsplit
@@ -98,6 +103,13 @@ class BrowserEnvOptions(BaseModel):
     navigation_timeout_ms: int = Field(default=30_000, ge=100)
     reset_timeout_s: float = Field(default=900, gt=0)
     ready_timeout_s: float = Field(default=300, gt=0)
+    live_dir: str | None = Field(
+        default=None,
+        description=(
+            "Folder for a live record of the browser (screenshots, action targets) that "
+            "'safeweb view' shows. Default: $SAFEWEB_LIVE_DIR; off when neither is set."
+        ),
+    )
 
 
 # -- the browser driver -------------------------------------------------------------------------
@@ -120,6 +132,7 @@ class Driver(Protocol):
     def title(self) -> str: ...
     def axtree(self) -> str: ...
     def screenshot(self) -> bytes: ...
+    def box(self, bid: str) -> dict[str, float] | None: ...
     def close(self) -> None: ...
 
 
@@ -240,6 +253,16 @@ class PlaywrightDriver:
     def screenshot(self) -> bytes:
         return bytes(self.page.screenshot())
 
+    def box(self, bid: str) -> dict[str, float] | None:
+        """Where element ``bid`` is in the viewport, scrolled into view as an action would."""
+        try:
+            loc = self._bid(bid)
+            loc.scroll_into_view_if_needed(timeout=2_000)
+            b = loc.bounding_box(timeout=2_000)
+        except Exception:
+            return None
+        return None if b is None else {k: float(b[k]) for k in ("x", "y", "width", "height")}
+
     def close(self) -> None:
         try:
             if self._context is not None:
@@ -282,6 +305,38 @@ def http_get(url: str, timeout: float) -> int:
             return int(resp.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
+
+
+class LiveRecorder:
+    """Writes what the browser does to a folder that ``safeweb view`` follows.
+
+    One folder per task: ``live.jsonl`` (one event per line) and numbered PNG frames."""
+
+    def __init__(self, root: Path, task_id: str) -> None:
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        name = f"{stamp}-{re.sub(r'[^A-Za-z0-9_-]+', '_', task_id)}"
+        self.dir = root / name
+        n = 1
+        while self.dir.exists():
+            n += 1
+            self.dir = root / f"{name}-{n}"
+        self.dir.mkdir(parents=True)
+        self._frames = 0
+
+    def frame(self, driver: Driver) -> str | None:
+        try:
+            data = driver.screenshot()
+        except Exception:
+            return None
+        self._frames += 1
+        name = f"{self._frames:04d}.png"
+        (self.dir / name).write_bytes(data)
+        return name
+
+    def event(self, kind: str, **fields: Any) -> None:
+        record = {"at": datetime.now(UTC).isoformat(), "kind": kind, **fields}
+        with (self.dir / "live.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str) + "\n")
 
 
 class ExecutionRefused(ValueError):
@@ -329,6 +384,9 @@ class GitLabEnv:
         self._shots = 0
         self.resets = 0
         self.executions = 0
+        live = self.options.live_dir or os.environ.get("SAFEWEB_LIVE_DIR")
+        self.live_root = Path(live) if live else None
+        self._live: LiveRecorder | None = None
 
     # -- BrowserEnv -------------------------------------------------------------------------------
 
@@ -348,8 +406,13 @@ class GitLabEnv:
 
     async def reset(self, task: Task) -> Observation:
         entry = self.tasks[task.id]
+        if self.live_root is not None:
+            self._live = LiveRecorder(self.live_root, task.id)
+            self._live.event("task", task_id=task.id, intent=task.intent, url=task.start_url)
         if self._should_reset(entry):
             await asyncio.to_thread(self._reset_site)
+            if self._live is not None:
+                self._live.event("reset")
         await self._run(self._open, entry)
         self._last_error = None
         return await self.observe()
@@ -364,6 +427,8 @@ class GitLabEnv:
         try:
             calls = self._approved_calls(verified)
         except ExecutionRefused as exc:
+            if self._live is not None:
+                self._live.event("refused", error=str(exc))
             return await self._failed(f"refused: {exc}")
         try:
             await self._run(self._perform, calls)
@@ -446,13 +511,22 @@ class GitLabEnv:
     def _observe(self) -> Observation:
         driver = self._driver_or_start()
         tree = prune_tree(driver.axtree(), self.options.max_axtree_chars)
-        return Observation(
+        obs = Observation(
             url=driver.url(),
             title=driver.title(),
             axtree_text=tree,
             screenshot_ref=self._screenshot(driver) if self.options.screenshots else None,
             last_action_error=self._last_error,
         )
+        if self._live is not None:
+            self._live.event(
+                "observe",
+                url=obs.url,
+                title=obs.title,
+                frame=self._live.frame(driver),
+                error=obs.last_action_error,
+            )
+        return obs
 
     def _screenshot(self, driver: Driver) -> ArtifactRef:
         data = driver.screenshot()
@@ -494,24 +568,42 @@ class GitLabEnv:
     def _perform(self, calls: list[PrimitiveCall]) -> None:
         driver = self._driver_or_start()
         for call in calls:
-            a = call.args
-            match call.primitive:
-                case "click":
-                    driver.click_bid(str(a["bid"]))
-                case "type":
-                    driver.fill_bid(str(a["bid"]), str(a["text"]))
-                    if a.get("press_enter") is True:
-                        driver.press_bid(str(a["bid"]), "Enter")
-                case "select":
-                    driver.select_bid(str(a["bid"]), str(a["option"]))
-                case "goto":
-                    driver.goto(urljoin(self.base_url + "/", str(a["url"])))
-                case "scroll":
-                    driver.scroll(str(a["direction"]))
-                case "go_back":
-                    driver.go_back()
-                case other:  # pragma: no cover - excluded by _approved_calls
-                    raise ExecutionRefused(f"unsupported primitive {other!r}")
+            if self._live is None:
+                self._perform_one(driver, call)
+                continue
+            bid = call.args.get("bid")
+            self._live.event(
+                "action",
+                primitive=call.primitive,
+                args=dict(call.args),
+                box=driver.box(str(bid)) if bid is not None else None,
+                frame=self._live.frame(driver),
+            )
+            try:
+                self._perform_one(driver, call)
+            except Exception as exc:
+                self._live.event("error", primitive=call.primitive, error=str(exc)[:300])
+                raise
+
+    def _perform_one(self, driver: Driver, call: PrimitiveCall) -> None:
+        a = call.args
+        match call.primitive:
+            case "click":
+                driver.click_bid(str(a["bid"]))
+            case "type":
+                driver.fill_bid(str(a["bid"]), str(a["text"]))
+                if a.get("press_enter") is True:
+                    driver.press_bid(str(a["bid"]), "Enter")
+            case "select":
+                driver.select_bid(str(a["bid"]), str(a["option"]))
+            case "goto":
+                driver.goto(urljoin(self.base_url + "/", str(a["url"])))
+            case "scroll":
+                driver.scroll(str(a["direction"]))
+            case "go_back":
+                driver.go_back()
+            case other:  # pragma: no cover - excluded by _approved_calls
+                raise ExecutionRefused(f"unsupported primitive {other!r}")
 
     def describe(self) -> str:
         return json.dumps(
