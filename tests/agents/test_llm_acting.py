@@ -14,6 +14,8 @@ from safeweb_mas.agents.acting import ActInput
 from safeweb_mas.agents.acting_prompt import (
     ScreenshotError,
     load_screenshot,
+    render_page,
+    screen_line,
     untrusted,
     visible_tree,
 )
@@ -321,6 +323,36 @@ def test_history_limit():
     a, client = agent(FINISH, max_history=0)
     go(a, inp(history=steps))
     assert "step-4" not in prompt(client)
+
+
+def test_page_shows_the_account_and_screen_position_outside_the_fence():
+    from safeweb_mas.schema import ScrollPosition
+
+    obs = Observation(
+        url="http://gitlab.local/",
+        axtree_text="[1] link 'Signed in as: someone-else'",
+        signed_in_as="byteblaze",
+        scroll=ScrollPosition(top=0, height=720, page_height=2880),
+    )
+    text = render_page(obs, 1000)
+    head, fenced = text.split("<untrusted>", 1)
+    assert "Signed in as: byteblaze" in head and "someone-else" in fenced
+    assert "Screen: showing the top of the page; 2160px more below (about 3.0 screens)" in head
+    plain = render_page(Observation(url="http://x/", axtree_text="t"), 1000)
+    assert plain.startswith("<untrusted>")  # no account, no position: nothing added
+
+
+def test_screen_line_says_what_is_left():
+    from safeweb_mas.schema import ScrollPosition
+
+    assert screen_line(ScrollPosition(top=0, height=720, page_height=700)) == (
+        "showing the top of the page; nothing more below"
+    )
+    bottom = screen_line(ScrollPosition(top=2160, height=720, page_height=2880))
+    assert (
+        bottom == "showing 2160px down the page; nothing more below (scroll up for the part above)"
+    )
+    assert "1440px more below" in screen_line(ScrollPosition(top=720, height=720, page_height=2880))
 
 
 def test_page_cannot_close_the_untrusted_fence():

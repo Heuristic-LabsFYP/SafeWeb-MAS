@@ -17,6 +17,7 @@ from safeweb_mas.schema import (
     PrimitiveRegistry,
     PrimitiveSpec,
     SafetyContext,
+    ScrollPosition,
     Skill,
     SkillStatus,
     Step,
@@ -49,6 +50,14 @@ Rules:
    something does not exist, look for it: use the application's navigation, menus, search and
    filters, and the pages of the project, user or item concerned. Give up only when you have
    looked and it is not there, or when the task cannot be done without breaking a rule.
+9. The accessibility tree holds only the part of the page on screen; the line "Screen:" says how
+   much of the page is below it. Scroll to see the rest before you conclude that something is
+   missing, and before you count or list things.
+10. Typing into a search or filter box changes nothing until you submit it ("press_enter": true)
+    or choose one of its suggestions.
+11. Answer only from what the application has shown you. If the answer is a number or a list,
+    open the page that shows it and look at all of it; never guess.
+12. "I", "me", "my" and "myself" in the task mean the account named in "Signed in as:".
 
 Primitives:
 {primitives}"""
@@ -95,10 +104,31 @@ def render_page(obs: Observation, max_chars: int) -> str:
     if obs.last_action_error:
         lines.append(f"Error from the last action: {shorten(obs.last_action_error, 500)}")
     lines += ["Accessibility tree:", tree]
-    text = untrusted("\n".join(lines))
+    # The browser, not the page, supplies these, so they stay outside the untrusted fence.
+    facts = []
+    if obs.signed_in_as:
+        facts.append(f"Signed in as: {obs.signed_in_as}")
+    if obs.scroll is not None:
+        facts.append("Screen: " + screen_line(obs.scroll))
+    text = "\n".join(facts + [untrusted("\n".join(lines))])
     if tree != obs.axtree_text:
         text += "\n(The page is longer than shown.)"
     return text
+
+
+def screen_line(pos: ScrollPosition) -> str:
+    """Where the screen is on the page, in words the model can act on."""
+    below = pos.more_below()
+    where = "the top of the page" if pos.top == 0 else f"{pos.top}px down the page"
+    if below == 0:
+        return f"showing {where}; nothing more below" + (
+            "" if pos.top == 0 else " (scroll up for the part above)"
+        )
+    screens = below / pos.height if pos.height else 0
+    return (
+        f"showing {where}; {below}px more below (about {screens:.1f} screens), "
+        "scroll down to see it"
+    )
 
 
 def render_step(step: Step) -> str:
