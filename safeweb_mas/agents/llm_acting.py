@@ -59,6 +59,14 @@ class PlannedCall(BaseModel):
     args: dict[str, JsonValue] = Field(default_factory=dict)
 
 
+def first_sentence(text: str, limit: int = 200) -> str:
+    """The first sentence of ``text``, at most ``limit`` characters; empty if there is none."""
+    text = " ".join(text.split())
+    m = re.search(r"(?<=[.!?])\s", text)
+    sentence = text[: m.start()] if m else text
+    return sentence if len(sentence) <= limit else sentence[: limit - 1].rstrip() + "…"
+
+
 class ActDecision(BaseModel):
     """What the model must reply with. ``thought`` comes first so that it precedes the decision."""
 
@@ -75,7 +83,10 @@ class ActDecision(BaseModel):
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         if self.decision == "act":
-            if not self.summary.strip() or bool(self.calls) == (self.skill is not None):
+            if not self.summary.strip():
+                # Models often leave the summary out; their own reasoning says the same thing.
+                self.summary = first_sentence(self.thought)
+            if not self.summary or bool(self.calls) == (self.skill is not None):
                 raise ValueError('"act" needs a summary and either calls or a skill, not both')
         elif self.calls or self.skill is not None:
             raise ValueError(f'"{self.decision}" must not carry calls or a skill')
@@ -96,6 +107,20 @@ _BID = re.compile(r"^\s*\[([A-Za-z0-9_-]+)\]", re.MULTILINE)
 def element_ids(tree: str) -> set[str]:
     """Element ids of an accessibility tree whose lines start with ``[id]``."""
     return set(_BID.findall(tree))
+
+
+_BRACKETED = re.compile(r"\[\s*([A-Za-z0-9_-]+)\s*\]")
+
+
+def plain_bid(value: Any) -> Any:
+    """An element id as the page lists it: ``"[394]"`` and ``" 394 "`` become ``"394"``.
+
+    Models often copy the brackets the accessibility tree prints around ids."""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    m = _BRACKETED.fullmatch(text)
+    return m.group(1) if m else text
 
 
 def origin(url: str) -> tuple[str, str]:
@@ -193,7 +218,11 @@ class LLMActingAgent(ActingAgent):
                 problems += [f"call {i}: {p}" for p in self._check_args(spec, args, inp)]
             changes_page = planned.primitive in PAGE_CHANGING or args.get("press_enter") is True
             if changes_page and i < len(planned_calls) - 1:
-                problems.append(f"call {i}: {planned.primitive} may change the page; make it last")
+                problems.append(
+                    f"call {i}: {planned.primitive} may change the page, so no call may follow it "
+                    f"in the same proposal. Propose only calls 0-{i} now; send the rest after "
+                    "you see the resulting page"
+                )
             calls.append(PrimitiveCall(primitive=planned.primitive, args=args))
         page = urlsplit(inp.observation.url)
         try:
@@ -233,6 +262,8 @@ class LLMActingAgent(ActingAgent):
             if name not in spec.params:
                 continue  # reported by the registry check
             try:
+                if name == "bid":
+                    value = plain_bid(value)
                 args[name] = coerce_argument(value, spec.params[name])
                 if name == "bid":
                     tree = visible_tree(inp.observation, self.options.max_axtree_chars)

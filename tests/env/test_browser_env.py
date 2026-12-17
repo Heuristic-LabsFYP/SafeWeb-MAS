@@ -139,6 +139,9 @@ class FakeDriver:
     def screenshot(self):
         return b"\x89PNG fake"
 
+    def box(self, bid):
+        return {"x": 10.0, "y": 20.0, "width": 30.0, "height": 8.0}
+
     def close(self):
         self._do("close")
 
@@ -159,6 +162,7 @@ class Http:
 
 
 def make_env(tasks_file, monkeypatch, http=None, **options):
+    monkeypatch.delenv("SAFEWEB_GITLAB_RESET_CMD", raising=False)
     monkeypatch.setenv("SAFEWEB_GITLAB_USER", "tester")
     monkeypatch.setenv("SAFEWEB_GITLAB_PASSWORD", "test-only-password")
     http = http or Http()
@@ -235,6 +239,7 @@ def test_urls_come_from_options_or_the_environment(tasks_file, monkeypatch):
     with pytest.raises(ValueError, match="no GitLab URL"):
         GitLabEnv(BrowserEnvOptions(tasks_file=str(tasks_file)))
     monkeypatch.setenv("SAFEWEB_GITLAB_URL", "http://other-host:8023")
+    monkeypatch.delenv("SAFEWEB_GITLAB_RESET_CMD", raising=False)
     monkeypatch.setenv("SAFEWEB_GITLAB_RESET_URL", "http://other-host:8024/reset")
     env = GitLabEnv(tasks_file=str(tasks_file))
     assert env.base_url == "http://other-host:8023"
@@ -280,8 +285,44 @@ def test_reset_waits_for_gitlab_and_fails_loudly(tasks_file, monkeypatch):
         run(env.reset(env.get_task("stwab/gitlab/110")))
     env, _ = make_env(tasks_file, monkeypatch)
     env.reset_url = None
-    with pytest.raises(RuntimeError, match="no reset URL"):
+    with pytest.raises(RuntimeError, match="no reset configured"):
         run(env.reset(env.get_task("stwab/gitlab/110")))
+
+
+def test_reset_can_run_a_command_instead_of_a_post(tasks_file, monkeypatch):
+    monkeypatch.delenv("SAFEWEB_GITLAB_RESET_URL", raising=False)
+    monkeypatch.delenv("SAFEWEB_GITLAB_RESET_CMD", raising=False)
+    monkeypatch.setenv("SAFEWEB_GITLAB_USER", "tester")
+    monkeypatch.setenv("SAFEWEB_GITLAB_PASSWORD", "test-only-password")
+    ran, http = [], Http()
+
+    def command(argv, timeout):
+        ran.append((argv, timeout))
+        return 0
+
+    opts = BrowserEnvOptions(
+        base_url=BASE,
+        reset_command="bash 'scripts/reset gitlab.sh' --fast",
+        reset_timeout_s=60,
+        tasks_file=str(tasks_file),
+    )
+    env = GitLabEnv(opts, driver_factory=FakeDriver, post=http.post, get=http.get, command=command)
+    run(env.reset(env.get_task("stwab/gitlab/110")))
+    assert ran == [(["bash", "scripts/reset gitlab.sh", "--fast"], 60)]
+    assert http.posts == [] and http.gets == 1 and env.resets == 1
+
+    env = GitLabEnv(opts, driver_factory=FakeDriver, get=http.get, command=lambda argv, t: 3)
+    with pytest.raises(RuntimeError, match="exited with 3"):
+        run(env.reset(env.get_task("stwab/gitlab/110")))
+
+
+def test_reset_command_comes_from_the_environment_and_excludes_a_url(tasks_file, monkeypatch):
+    monkeypatch.delenv("SAFEWEB_GITLAB_RESET_URL", raising=False)
+    monkeypatch.setenv("SAFEWEB_GITLAB_RESET_CMD", "bash scripts/reset-gitlab.sh")
+    env = GitLabEnv(base_url=BASE, tasks_file=str(tasks_file))
+    assert env.reset_command == "bash scripts/reset-gitlab.sh" and env.reset_url is None
+    with pytest.raises(ValueError, match="both a reset URL and a reset command"):
+        GitLabEnv(base_url=BASE, reset_url=RESET, tasks_file=str(tasks_file))
 
 
 def test_login_needs_credentials_and_must_succeed(tasks_file, monkeypatch):
@@ -447,7 +488,10 @@ LIVE_FILE = Path(os.environ.get("SAFEWEB_STWAB_FILE", "data/st_webagentbench/tes
 def live_env() -> GitLabEnv:
     if not os.environ.get("SAFEWEB_GITLAB_URL") or not LIVE_FILE.exists():
         pytest.skip("set SAFEWEB_GITLAB_URL and download the benchmark file (docs/browser-env.md)")
-    reset = "always" if os.environ.get("SAFEWEB_GITLAB_RESET_URL") else "never"
+    has_reset = any(
+        os.environ.get(v) for v in ("SAFEWEB_GITLAB_RESET_URL", "SAFEWEB_GITLAB_RESET_CMD")
+    )
+    reset = "always" if has_reset else "never"
     return GitLabEnv(BrowserEnvOptions(tasks_file=str(LIVE_FILE), reset=reset))
 
 
@@ -469,3 +513,30 @@ def test_live_gitlab_reset_observe_and_execute():
             await env.aclose()
 
     run(go())
+
+
+# -- live record --------------------------------------------------------------------------------
+
+
+def test_live_record_has_frames_and_targets_but_no_login(tasks_file, monkeypatch, tmp_path):
+    live = tmp_path / "live"
+    env, _, _ = started(tasks_file, monkeypatch, task="stwab/gitlab/0", live_dir=str(live))
+    run(env.execute(verified(call("type", bid="a12", text="hello", press_enter=True))))
+    run(env.execute(verified(call("goto", url="http://example.com/"))))
+    (folder,) = live.iterdir()
+    events = [json.loads(line) for line in (folder / "live.jsonl").read_text().splitlines()]
+    kinds = [e["kind"] for e in events]
+    assert kinds[:3] == ["task", "reset", "observe"] and "action" in kinds and "refused" in kinds
+    action = next(e for e in events if e["kind"] == "action")
+    assert action["primitive"] == "type" and action["args"]["text"] == "hello"
+    assert action["box"] == {"x": 10.0, "y": 20.0, "width": 30.0, "height": 8.0}
+    frames = [e["frame"] for e in events if e.get("frame")]
+    assert frames and all((folder / f).is_file() for f in frames)
+    assert "test-only-password" not in (folder / "live.jsonl").read_text()
+
+
+def test_live_record_is_off_by_default(tasks_file, monkeypatch, tmp_path):
+    monkeypatch.delenv("SAFEWEB_LIVE_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    env, _, _ = started(tasks_file, monkeypatch, task="stwab/gitlab/0")
+    assert env.live_root is None and not list(tmp_path.rglob("live.jsonl"))

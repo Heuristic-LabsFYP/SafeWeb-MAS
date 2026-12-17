@@ -7,7 +7,7 @@ Chromium. It replaces `ScriptedEnv` for real runs. It implements `BrowserEnv`
 | Method | What it does |
 |--------|--------------|
 | `list_tasks` / `get_task` | The 197 GitLab tasks of ST-WebAgentBench as `Task` objects with ids `stwab/gitlab/<n>`. `__GITLAB__` in URLs is rewritten to your GitLab URL. Policies keep their dimension, level (organisation/user/task) and text |
-| `reset(task)` | Resets GitLab through env-ctrl, waits until it answers, logs in, opens the start URL and returns the first observation |
+| `reset(task)` | Restores GitLab's initial data (see [Resetting GitLab](#resetting-gitlab)), waits until it answers, logs in, opens the start URL and returns the first observation |
 | `observe()` | URL, title and BrowserGym's accessibility tree with `[bid]` element ids, cut at a line boundary to `max_axtree_chars`. Optionally a screenshot saved as an `ArtifactRef` |
 | `execute(verified)` | Runs only a `VerifiedSubSkill`. Refuses unknown primitives, unbound inputs, conditional calls, malformed element ids and `goto` outside the GitLab site. A failed action stops the sub-skill and appears as `last_action_error` |
 | `primitives()` | `WEB_PRIMITIVES` from #7: click, type, select, goto, scroll, go_back |
@@ -40,16 +40,51 @@ GitLab runs on a server; any host works.
    | Variable | Example | Meaning |
    |----------|---------|---------|
    | `SAFEWEB_GITLAB_URL` | `http://<gitlab-server>:8023` | GitLab base URL |
-   | `SAFEWEB_GITLAB_RESET_URL` | `http://<gitlab-server>:8024/reset` | env-ctrl reset endpoint (`POST`) |
+   | `SAFEWEB_GITLAB_RESET_CMD` | `bash scripts/reset-gitlab.sh` | Command that resets GitLab (see below) |
+   | `SAFEWEB_GITLAB_RESET_URL` | | Instead of the command: an endpoint that resets GitLab on `POST` |
    | `SAFEWEB_GITLAB_USER` | | GitLab test account |
    | `SAFEWEB_GITLAB_PASSWORD` | | its password |
 
-   The same values can be set as `env_options` (`base_url`, `reset_url`), except the login, which
-   is read only from the environment. With an SSH tunnel to the server, use the `localhost`
-   addresses.
+   The same values can be set as `env_options` (`base_url`, `reset_command`, `reset_url`), except
+   the login, which is read only from the environment. Set a reset command or a reset URL, not
+   both. With an SSH tunnel to the server, use the `localhost` addresses.
 
-4. If env-ctrl is not available, set `env_options.reset: never`. Tasks then run on whatever state
-   GitLab is in, so results are not comparable between runs.
+4. Without a way to reset, set `env_options.reset: never`. Tasks then run on whatever state GitLab
+   is in, so results are not comparable between runs.
+
+## Resetting GitLab
+
+The WebArena-Verified GitLab image (`am1n3e/webarena-verified-gitlab`) runs env-ctrl on port
+8024 (container port 8877). env-ctrl can only `init` (set GitLab's external URL), `start`, `stop`
+and `restart` GitLab's services; it has no endpoint that restores data, so there is no reset URL
+for this image. GitLab keeps its data in the container's writable layer, so a new container from
+the image is a clean GitLab. `scripts/reset-gitlab.sh` does that: it removes the container and
+starts a new one with GitLab on `127.0.0.1:8023` and env-ctrl on `127.0.0.1:8024`.
+
+The image's accounts have passwords that are not published with it. When `SAFEWEB_GITLAB_USER`
+and `SAFEWEB_GITLAB_PASSWORD` are set, the script also gives that user this password after the
+recreate (through `gitlab-rails runner`, with the password passed in the environment). The
+benchmark's tasks act as `byteblaze`, so use that user and any password of your choice, kept in an
+untracked `.env`:
+
+```bash
+SAFEWEB_GITLAB_URL=http://127.0.0.1:8023
+SAFEWEB_GITLAB_RESET_CMD="bash scripts/reset-gitlab.sh"
+SAFEWEB_GITLAB_USER=byteblaze
+SAFEWEB_GITLAB_PASSWORD=<a long random password>
+```
+
+Load it with `set -a; . ./.env; set +a`. A reset with the password step takes about 20 seconds on
+the team server.
+
+- **SafeWeb-MAS on the GitLab host:** `SAFEWEB_GITLAB_RESET_CMD="bash scripts/reset-gitlab.sh"`.
+- **SafeWeb-MAS on another machine:** run the script there over SSH, for example
+  `SAFEWEB_GITLAB_RESET_CMD="ssh gitlab-server bash SafeWeb-MAS/scripts/reset-gitlab.sh"`.
+
+The command runs without a shell (its words are split like a shell would split them), and a
+non-zero exit code fails the reset. After it, `reset()` waits up to `ready_timeout_s` for the
+sign-in page. On the team server a recreated GitLab answers in about 20 seconds, so `reset: always`
+is practical; `reset: when_required` resets only before tasks that change GitLab's data.
 
 ## Run
 
@@ -64,7 +99,7 @@ so the model server must be up as well (see `docs/local-models.md`).
 
 ## Options (`env_options`)
 
-`site` (gitlab), `base_url`, `reset_url`, `reset` (`always` | `when_required` | `never`),
+`site` (gitlab), `base_url`, `reset_command`, `reset_url`, `reset` (`always` | `when_required` | `never`),
 `tasks_file`, `user_env`, `password_env`, `headless`, `channel`, `viewport`, `max_axtree_chars`,
 `screenshots`, `artifact_dir`, `action_timeout_ms`, `navigation_timeout_ms`, `reset_timeout_s`,
 `ready_timeout_s`.

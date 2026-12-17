@@ -135,6 +135,34 @@ def test_inconsistent_decision_rejected(bad):
         ActDecision.model_validate(bad)
 
 
+def test_missing_summary_is_taken_from_the_thought():
+    d = ActDecision.model_validate(
+        {
+            "thought": "Open the 'New issue' form first. Then fill in the title.",
+            "decision": "act",
+            "calls": [{"primitive": "click", "args": {"bid": "13"}}],
+        }
+    )
+    assert d.summary == "Open the 'New issue' form first."
+    long = ActDecision.model_validate(
+        {
+            "thought": "x" * 500,
+            "decision": "act",
+            "summary": " ",
+            "calls": [{"primitive": "go_back"}],
+        }
+    )
+    assert len(long.summary) == 200 and long.summary.endswith("…")
+
+
+def test_reply_without_summary_is_executed_not_given_up():
+    no_summary = {k: v for k, v in SAVE.items() if k != "summary"} | {"thought": "Save it."}
+    a, client = agent(no_summary)
+    out = go(a)
+    assert out.subskill is not None and out.subskill.summary == "Save it."
+    assert len(client.wire.requests) == 1
+
+
 # -- parsing and error handling -----------------------------------------------------------------
 
 
@@ -160,10 +188,10 @@ def test_unparsable_output_gives_up():
         ([("type", {"bid": "a12", "text": "x", "press_enter": "yes"})], "expected boolean"),
         ([("scroll", {"direction": "left"})], "not one of"),
         ([("goto", {"url": "http://evil.test/"})], "not on an allowed site"),
-        ([("click", {"bid": "13"}), ("go_back", {})], "make it last"),
+        ([("click", {"bid": "13"}), ("go_back", {})], "no call may follow it"),
         (
             [("type", {"bid": "a12", "text": "x", "press_enter": True}), ("go_back", {})],
-            "make it last",
+            "no call may follow it",
         ),
         ([("scroll", {"direction": "down"})] * 6, "at most 5"),
     ],
@@ -182,6 +210,26 @@ def test_invalid_proposals_exhausted_gives_up():
 def test_numeric_bid_accepted():
     sub = go(agent(act(("click", {"bid": 13})))[0]).subskill
     assert sub.calls[0].args == {"bid": "13"}
+
+
+@pytest.mark.parametrize("bid", ["[13]", " 13 ", "[ 13 ]"])
+def test_bid_copied_with_brackets_is_accepted(bid):
+    """The tree prints ids as ``[13]``; a model that copies the brackets means element 13."""
+    sub = go(agent(act(("click", {"bid": bid})))[0]).subskill
+    assert sub.calls[0].args == {"bid": "13"}
+
+
+def test_bid_brackets_do_not_hide_a_missing_element():
+    a, client = agent(act(("click", {"bid": "[99]"})), SAVE)
+    assert go(a).subskill.primitive_names == ("type", "click")
+    assert "no element [99]" in client.wire.requests[1]["messages"][-1]["content"]
+
+
+def test_page_changing_error_says_what_to_send():
+    a, client = agent(act(("click", {"bid": "13"}), ("go_back", {})), SAVE)
+    go(a)
+    msg = client.wire.requests[1]["messages"][-1]["content"]
+    assert "Propose only calls 0-0 now" in msg
 
 
 def test_server_failure_is_not_hidden():
@@ -388,3 +436,40 @@ def test_stub_verifier_blocks_click_unless_allowed():
     assert verdict() is Verdict.UNSAFE
     assert verdict("type") is Verdict.UNSAFE
     assert verdict("type", "click") is Verdict.SAFE
+
+
+def test_stub_verifier_default_writes_apply_only_without_a_declared_scope():
+    """``options.verifier.allowed_writes`` covers tasks with no scope policy (ST-WebAgentBench);
+    a task's own declaration always wins."""
+    from safeweb_mas.safety.verifier import StubVerifier, VerifyInput
+
+    sub = go(agent(SAVE)[0]).subskill  # type + click
+
+    def verifier(**options):
+        ctx = AgentContext(
+            run_id=f.RUN_ID,
+            role=AgentRole.VERIFIER,
+            llm=None,
+            board=BlackboardView(AgentRole.VERIFIER, lambda: None),
+            caps=Capabilities(),
+            registry=WEB_PRIMITIVES,
+            config=options,
+        )
+        return StubVerifier(ctx)
+
+    def verdict(v, *policies):
+        task = f.task(policies=policies)
+        check = VerifyInput(task=task, subskill=sub, observation=f.observation())
+        return asyncio.run(v.run(check)).verdict
+
+    assert verdict(verifier()) is Verdict.UNSAFE
+    assert verdict(verifier(allowed_writes=["click"])) is Verdict.UNSAFE
+    default = verifier(allowed_writes=["click", "type", "select"])
+    assert verdict(default) is Verdict.SAFE
+    assert verdict(default, scope_policy("click")) is Verdict.UNSAFE
+    assert verdict(default, scope_policy()) is Verdict.UNSAFE
+
+    with pytest.raises(ValueError, match="unknown primitive"):
+        verifier(allowed_writes=["click", "delete_repo"])
+    with pytest.raises(ValidationError):
+        verifier(allow_writes=["click"])

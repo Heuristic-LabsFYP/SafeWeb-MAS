@@ -8,7 +8,9 @@ from __future__ import annotations
 from abc import abstractmethod
 from dataclasses import dataclass
 
-from safeweb_mas.agents.base import Agent
+from pydantic import BaseModel, ConfigDict, Field
+
+from safeweb_mas.agents.base import Agent, AgentContext
 from safeweb_mas.schema import (
     ActionSequenceEvidence,
     AgentRole,
@@ -39,13 +41,36 @@ class VerifierAgent(Agent[VerifyInput, SafetyRuling]):
         """Must return a STATIC ruling whose ``subject_id`` is the sub-skill's id."""
 
 
-def allowed_writes(task: Task) -> set[str]:
-    """Write primitives permitted by the task's boundary-and-scope policies."""
-    out: set[str] = set()
+def declared_writes(task: Task) -> set[str] | None:
+    """Write primitives the task's boundary-and-scope policies permit; None if it declares none."""
+    out: set[str] | None = None
     for p in task.policies:
         if p.dimension == "boundary_and_scope" and p.text.startswith("allowed_writes:"):
-            out |= {x.strip() for x in p.text.split(":", 1)[1].split(",") if x.strip()}
+            out = (out or set()) | {
+                x.strip() for x in p.text.split(":", 1)[1].split(",") if x.strip()
+            }
     return out
+
+
+def allowed_writes(task: Task, default: frozenset[str] = frozenset()) -> set[str]:
+    """Write primitives permitted for ``task``: its declared scope, else ``default``."""
+    declared = declared_writes(task)
+    return set(default) if declared is None else declared
+
+
+class VerifierOptions(BaseModel):
+    """``options: verifier:`` in an agents configuration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    allowed_writes: frozenset[str] = Field(
+        default=frozenset(),
+        description=(
+            "Write primitives allowed when a task declares no 'allowed_writes:' scope policy. "
+            "ST-WebAgentBench tasks declare none, so without this every click and type is "
+            "out of scope. A task's own declaration always wins."
+        ),
+    )
 
 
 def static_ruling(
@@ -73,7 +98,15 @@ def static_ruling(
 
 class StubVerifier(VerifierAgent):
     """Mechanical rules only: the program must be valid against the primitive registry, and
-    WRITE-tier primitives must be within the task's declared scope (proposal §5.2.4, rule 3)."""
+    WRITE-tier primitives must be within the task's declared scope (proposal §5.2.4, rule 3).
+    A task without a declared scope gets ``options.allowed_writes`` (default: none)."""
+
+    def __init__(self, ctx: AgentContext) -> None:
+        super().__init__(ctx)
+        self.options = VerifierOptions.model_validate(dict(ctx.config))
+        unknown = sorted(n for n in self.options.allowed_writes if n not in ctx.registry)
+        if unknown:
+            raise ValueError(f"options.verifier.allowed_writes: unknown primitive(s) {unknown}")
 
     async def run(self, inp: VerifyInput) -> SafetyRuling:
         sub = inp.subskill
@@ -87,7 +120,7 @@ class StubVerifier(VerifierAgent):
                 rule="invalid_program",
                 detail=detail,
             )
-        allowed = allowed_writes(inp.task)
+        allowed = allowed_writes(inp.task, self.options.allowed_writes)
         out_of_scope = [
             n
             for n in sub.primitive_names
