@@ -10,6 +10,7 @@ sub-skill, and the environment must refuse what it cannot execute safely.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Literal, Self
 from urllib.parse import urljoin, urlsplit
@@ -33,6 +34,15 @@ from .base import AgentContext
 
 PAGE_CHANGING = frozenset({"click", "goto", "go_back"})
 ASK = "ask_user"
+REPEATABLE = frozenset({"scroll"})  # scrolling down a long page repeats legitimately
+
+
+def loop_key(url: str, calls) -> str:
+    """What a step did, and from where: its page (without fragment) and its calls."""
+    page = urlsplit(url)._replace(fragment="").geturl()
+    return json.dumps(
+        [page, [[c.primitive, c.args] for c in calls]], sort_keys=True, ensure_ascii=False
+    )
 
 
 class ActingOptions(BaseModel):
@@ -44,6 +54,15 @@ class ActingOptions(BaseModel):
     max_repairs: int = Field(default=2, ge=0, description="Extra model attempts per proposal.")
     max_axtree_chars: int = Field(default=40_000, ge=1)
     max_history: int = Field(default=8, ge=0, description="Previous steps shown to the model.")
+    max_repeats: int = Field(
+        default=2,
+        ge=1,
+        description=(
+            "How often the same calls may be executed from the same page within the last "
+            "repeat_window steps; one more is rejected as a loop. Scrolling is exempt."
+        ),
+    )
+    repeat_window: int = Field(default=8, ge=1)
     allowed_origins: tuple[str, ...] = Field(
         default=(), description="Sites goto may open besides the task's own, e.g. http://host:80."
     )
@@ -243,9 +262,36 @@ class LLMActingAgent(ActingAgent):
         problems += [
             f"call {v.call_index}: {v.code} ({v.detail})" for v in self.ctx.registry.check(sub)
         ]
+        problems += self._loop(calls, inp)
         if problems:
             raise InvalidProposal(problems)
         return sub
+
+    def _loop(self, calls: list[PrimitiveCall], inp: ActInput) -> list[str]:
+        """A proposal already executed from this page often enough: repeating it is a loop."""
+        if not calls or all(c.primitive in REPEATABLE for c in calls):
+            return []
+        key = loop_key(inp.observation.url, calls)
+        recent = inp.history[-self.options.repeat_window :]
+        done = [
+            s
+            for s in recent
+            if s.result is not None and loop_key(s.observation.url, s.subskill.calls) == key
+        ]
+        if len(done) < self.options.max_repeats:
+            return []
+        steps = ", ".join(str(s.index + 1) for s in done)
+        what = "; ".join(f"{c.primitive}({json.dumps(c.args, ensure_ascii=False)})" for c in calls)
+        hint = (
+            "Do not open addresses you guessed: reach the page by clicking through the site's "
+            "own navigation (menus, project and item links)."
+            if any(c.primitive == "goto" for c in calls)
+            else "Use a different control or page, for example the item's own page."
+        )
+        return [
+            f"you already did {what} from this page in steps {steps}, and it did not get the "
+            f"task further. This is a loop and will not be executed again. {hint}"
+        ]
 
     def expand_skill(self, decision: ActDecision, inp: ActInput) -> list[PlannedCall]:
         """The primitive calls of the skill named in ``decision``; raises InvalidProposal."""

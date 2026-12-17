@@ -82,7 +82,9 @@ Rules:
     and its members or settings are added on its own page afterwards. If a form lacks something
     the task needs, complete it and continue on the next page rather than giving up.
 18. If an action did not change what you see, do not repeat it: try another control or another
-    way. Never propose the same call three times in a row.
+    way. Never propose the same call three times in a row. Use goto only for addresses the
+    application has shown you (in links or the address bar); reach other pages by clicking
+    through the site's navigation instead of guessing their address.
 19. Before you finish, compare what the page shows with every part of the task: each name,
     value, date, person and setting. Fix anything missing or different first. When adding to a
     list (assignees, members, labels, reviewers), keep the entries already there unless the task
@@ -169,10 +171,21 @@ def render_step(step: Step) -> str:
         return f"{head} | rejected by the verifier ({step.static_ruling.violated_rule})"
     if not step.result.ok:
         return f"{head} | failed: {shorten(step.result.error or 'unknown error', 300)}"
+    if unchanged(step):
+        return f"{head} | done, but nothing on the page changed"
     outputs = step.result.outputs
     if outputs:
         return f"{head} | done, outputs: {shorten(json.dumps(outputs, ensure_ascii=False), 600)}"
     return f"{head} | done"
+
+
+def unchanged(step: Step) -> bool:
+    """The step ran, but the page after it is the same as before (address and content)."""
+    r = step.result
+    if r is None or not r.ok or any(c.primitive == "ask_user" for c in step.subskill.calls):
+        return False
+    before, after = step.observation, r.post_observation
+    return before.url == after.url and before.axtree_text == after.axtree_text
 
 
 def user_replies(history: tuple[Step, ...]) -> list[str]:
@@ -237,6 +250,12 @@ def render_user(inp: ActInput, *, max_axtree_chars: int, max_history: int) -> st
     if replies:
         # The environment, not the page, supplies the replies, so they stay outside the fence.
         parts.append("Replies from the user:\n" + "\n".join(replies))
+    if inp.history and unchanged(inp.history[-1]):
+        # Compared by the environment's own observations, so it stays outside the fence.
+        parts.append(
+            "Note: your last step changed nothing on the page. Repeating it will not help; "
+            "try another control or another way."
+        )
     parts.append("Current page:\n" + render_page(inp.observation, max_axtree_chars))
     if inp.feedback is not None:
         parts.append(

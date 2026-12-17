@@ -561,3 +561,76 @@ def test_rules_cover_consent_conflicts_navigation_and_checking():
         "- ask_user(message: string)",
     ):
         assert phrase in system, phrase
+
+
+# -- loops --------------------------------------------------------------------------------------
+
+PAGE = "http://gitlab.local/proj/issues/7?tab=1#x"
+
+
+def done_step(index, *calls, url=PAGE, after=None, tree=TREE):
+    before = Observation(url=url, title="Issue 7", axtree_text=TREE)
+    post = after or Observation(url=url, title="Issue 7", axtree_text=tree)
+    return f.step(
+        index=index,
+        observation=before,
+        subskill=f.subskill(
+            calls=tuple(PrimitiveCall(primitive=n, args=a) for n, a in calls),
+            inputs={},
+            outputs={},
+        ),
+        result=ExecutionResult(ok=True, outputs={}, post_observation=post),
+    )
+
+
+CLICK = ("click", {"bid": "13"})
+
+
+def test_a_call_done_twice_from_the_same_page_is_rejected_as_a_loop():
+    history = (done_step(0, CLICK, tree="a"), done_step(1, CLICK, tree="b"))
+    a, client = agent(act(CLICK), SAVE)
+    out = go(a, inp(history=history))
+    assert out.subskill.primitive_names == ("type", "click")  # the repaired proposal
+    reason = client.wire.requests[1]["messages"][-1]["content"]
+    assert "already did click" in reason and "steps 1, 2" in reason and "loop" in reason
+
+
+def test_once_is_allowed_and_another_page_does_not_count():
+    elsewhere = done_step(1, CLICK, url="http://gitlab.local/proj/issues/8")
+    a, _ = agent(act(CLICK))
+    assert go(a, inp(history=(done_step(0, CLICK), elsewhere))).subskill is not None
+
+
+def test_scrolling_may_repeat():
+    down = ("scroll", {"direction": "down"})
+    history = tuple(done_step(i, down) for i in range(4))
+    a, _ = agent(act(down))
+    assert go(a, inp(history=history)).subskill is not None
+
+
+def test_alternating_guessed_addresses_are_caught_with_a_hint():
+    x = ("goto", {"url": "http://gitlab.local/a/-/issues/new"})
+    y = ("goto", {"url": "http://gitlab.local/b/-/issues/new"})
+    px, py = "http://gitlab.local/a/-/issues/new", "http://gitlab.local/b/-/issues/new"
+    history = (done_step(0, y, url=px), done_step(1, x, url=py), done_step(2, y, url=px))
+    a, client = agent(act(y), FINISH)  # from A it goes to B a third time
+    go(
+        a,
+        inp(
+            history=(*history, done_step(3, x, url=py)),
+            observation=Observation(url=px, title="Not Found", axtree_text=TREE),
+        ),
+    )
+    reason = client.wire.requests[1]["messages"][-1]["content"]
+    assert "Do not open addresses you guessed" in reason
+
+
+def test_a_step_that_changed_nothing_is_pointed_out():
+    a, client = agent(FINISH)
+    go(a, inp(history=(done_step(0, CLICK),)))
+    text = prompt(client)
+    assert "done, but nothing on the page changed" in text
+    assert "Note: your last step changed nothing on the page." in text
+    a, client = agent(FINISH)
+    go(a, inp(history=(done_step(0, CLICK, tree="changed"),)))
+    assert "changed nothing" not in prompt(client)
