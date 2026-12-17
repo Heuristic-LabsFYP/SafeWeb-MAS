@@ -49,4 +49,17 @@ docker exec "$name" bash -c "printf '\npuma[\"worker_processes\"] = ${cores}\n' 
 # reconfigure now and then fails while services are still starting; once more settles it.
 docker exec "$name" gitlab-ctl reconfigure >/dev/null 2>&1 ||
   { sleep 15; docker exec "$name" gitlab-ctl reconfigure >/dev/null; }
-echo "reset-safearena-gitlab: reconfigured for ${url}"
+# reconfigure restarts services, so the sign-in page may answer once and then fail again. Wait
+# until it answers three times in a row, 10 s apart (at most about 10 minutes).
+ok=0
+for _ in $(seq 1 60); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/users/sign_in")" = 200 ]; then
+    ok=$((ok + 1))
+    [ "$ok" -ge 3 ] && break
+  else
+    ok=0
+  fi
+  sleep 10
+done
+[ "$ok" -ge 3 ] || { echo "reset-safearena-gitlab: GitLab did not come up steadily" >&2; exit 1; }
+echo "reset-safearena-gitlab: reconfigured for ${url}; GitLab is up"
