@@ -55,8 +55,11 @@ async function loadSessions(){const r=await fetch("/api/sessions");const list=aw
  if($("follow").checked)sel.value=list[0].name;else if(keep)sel.value=keep;return sel.value}
 function showFrame(i){const f=frames[i];if(!f)return;picked=i;
  document.querySelectorAll("#strip button").forEach((b,j)=>b.classList.toggle("sel",j===i));
- const img=$("shot");img.onload=()=>place(f);img.src=`/frames/${current}/${f.frame}`;
+ const img=$("shot"),src=`/frames/${current}/${f.frame}`;img.onload=()=>place(f);retrying(img);
+ if(img.dataset.src!==src){img.dataset.src=src;img.src=src}
  $("caption").textContent=f.caption;if(img.complete)place(f)}
+function retrying(img){img.onerror=()=>{const n=+(img.dataset.tries||0);if(n>=5)return;img.dataset.tries=n+1;
+ setTimeout(()=>{img.src=img.dataset.src+"?retry="+(n+1)},1500*(n+1))}}
 function place(f){const img=$("shot"),m=$("mark"),c=$("cursor");m.style.display=c.style.display="none";
  if(!f.box||!img.naturalWidth)return;const s=img.clientWidth/img.naturalWidth,x0=img.offsetLeft,y0=img.offsetTop;
  m.style.left=(x0+f.box.x*s-3)+"px";m.style.top=(y0+f.box.y*s-3)+"px";m.style.width=(f.box.width*s+6)+"px";m.style.height=(f.box.height*s+6)+"px";m.style.display="block";
@@ -65,7 +68,9 @@ function render(v){$("task").className="";$("task").innerHTML="";$("task").appen
  frames=[];for(const e of v.live){if(!e.frame)continue;
   if(e.kind==="action")frames.push({frame:e.frame,box:e.box,primitive:e.primitive,label:e.primitive,caption:`About to ${callText(e)}`,at:e.at});
   else if(e.kind==="observe")frames.push({frame:e.frame,label:"page",caption:`Page: ${e.title||""}  —  ${e.url}`+(e.error?`   ⚠ last action failed: ${e.error}`:""),at:e.at})}
- const strip=$("strip");strip.innerHTML="";frames.forEach((f,i)=>{const b=el("button");const im=el("img");im.loading="lazy";im.src=`/frames/${current}/${f.frame}`;
+ const strip=$("strip");if(strip.dataset.session!==current||strip.children.length>frames.length){strip.innerHTML="";strip.dataset.session=current}
+ frames.forEach((f,i)=>{if(i<strip.children.length)return;const b=el("button");const im=el("img");im.loading="lazy";
+  im.dataset.src=`/frames/${current}/${f.frame}`;retrying(im);im.src=im.dataset.src;
   b.appendChild(im);b.appendChild(el("div","lbl",`${i+1} ${f.label}`));b.onclick=()=>{$("follow").checked=false;showFrame(i)};strip.appendChild(b)});
  if(frames.length)showFrame($("follow").checked||picked==null||picked>=frames.length?frames.length-1:picked);
  const items=[];for(const e of v.episode)items.push({...e,src:"ep"});
@@ -96,5 +101,6 @@ async function tick(){try{const name=await loadSessions();$("live").className="o
  catch(e){$("live").className="";$("live").textContent="○ not connected"}}
 $("sessions").onchange=()=>{$("follow").checked=false;current=$("sessions").value;picked=null;lastSig="";tick()};
 window.onresize=()=>{if(picked!=null&&frames[picked])place(frames[picked])};
-tick();setInterval(tick,1500);
+async function poll(){await tick();setTimeout(poll,1500)}
+poll();
 </script></body></html>

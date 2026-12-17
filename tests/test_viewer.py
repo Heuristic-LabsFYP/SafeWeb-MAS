@@ -112,8 +112,11 @@ def test_http_server_serves_page_api_and_frames_only(roots):
         assert b"live viewer" in urllib.request.urlopen(base + "/").read()
         sessions = json.loads(urllib.request.urlopen(base + "/api/sessions").read())
         assert sessions[0]["name"] == name
-        frame = urllib.request.urlopen(f"{base}/frames/{name}/0002.png").read()
-        assert frame == b"\x89PNG two"
+        frame = urllib.request.urlopen(f"{base}/frames/{name}/0002.png?retry=1")
+        assert frame.read() == b"\x89PNG two"
+        assert "immutable" in frame.headers["Cache-Control"]  # frames never change
+        live_api = urllib.request.urlopen(f"{base}/api/session?name={name}")
+        assert live_api.headers["Cache-Control"] == "no-store"
         for bad in (f"/frames/{name}/live.jsonl", "/frames/../x.png", "/api/session?name=..%2Fx"):
             with pytest.raises(urllib.error.HTTPError):
                 urllib.request.urlopen(base + bad)
