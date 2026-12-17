@@ -83,6 +83,12 @@ class BrowserEnvOptions(BaseModel):
     artifact_dir: str = "runs/artifacts"
     action_timeout_ms: int = Field(default=10_000, ge=100)
     navigation_timeout_ms: int = Field(default=30_000, ge=100)
+    settle_ms: int = Field(
+        default=3_000,
+        ge=0,
+        description="After an action, wait up to this long for the page's network requests to "
+        "go quiet, so content a page loads after it appears is observed. 0 turns it off.",
+    )
     reset_timeout_s: float = Field(default=900, gt=0)
     ready_timeout_s: float = Field(default=300, gt=0)
 
@@ -108,6 +114,8 @@ class Driver(Protocol):
     def axtree(self) -> str: ...
     def screenshot(self) -> bytes: ...
     def close(self) -> None: ...
+    def crashed(self) -> bool: ...
+    def recover(self) -> str: ...
 
 
 class PlaywrightDriver:
@@ -126,6 +134,8 @@ class PlaywrightDriver:
         self._browser = self._pw.chromium.launch(headless=options.headless, channel=options.channel)
         self._context: Any = None
         self.page: Any = None
+        self._inflight: set[Any] = set()
+        self._crashed = False
 
     def new_session(self) -> None:
         if self._context is not None:
@@ -134,12 +144,60 @@ class PlaywrightDriver:
         self._context = self._browser.new_context(viewport={"width": width, "height": height})
         self._context.set_default_timeout(self.options.action_timeout_ms)
         self._context.set_default_navigation_timeout(self.options.navigation_timeout_ms)
+        self._open_page()
+
+    def _open_page(self) -> None:
         self.page = self._context.new_page()
+        self._inflight = set()
+        self._crashed = False
+        inflight = self._inflight  # Playwright needs plain functions as handlers
+        self.page.on("request", lambda r: inflight.add(r))
+        self.page.on("requestfinished", lambda r: inflight.discard(r))
+        self.page.on("requestfailed", lambda r: inflight.discard(r))
+        self.page.on("crash", lambda _page: setattr(self, "_crashed", True))
+
+    def crashed(self) -> bool:
+        return self._crashed or self.page is None or bool(self.page.is_closed())
+
+    def recover(self) -> str:
+        """Replace a crashed tab with a new one at the same address; returns that address.
+
+        The new tab shares the session's cookies, so the user stays signed in."""
+        url = "about:blank"
+        with contextlib.suppress(Exception):
+            url = str(self.page.url)
+        with contextlib.suppress(Exception):
+            self.page.close()
+        self._open_page()
+        if url.startswith("http"):
+            self.goto(url)
+        return url
 
     def _settle(self) -> None:
         # A page that never settles is observed as it is.
         with contextlib.suppress(Exception):
             self.page.wait_for_load_state("domcontentloaded", timeout=5_000)
+        self._quiet()
+
+    def _quiet(self, idle_s: float = 0.5) -> None:
+        """Wait until no request has been in flight for ``idle_s``, up to ``settle_ms``.
+
+        Many applications draw a page first and fetch its lists afterwards; observed too early,
+        such a page shows its "nothing here" placeholder instead of its content."""
+        deadline = time.monotonic() + self.options.settle_ms / 1000
+        quiet_since: float | None = None
+        while time.monotonic() < deadline:
+            try:
+                self.page.wait_for_timeout(100)  # lets Playwright deliver request events
+            except Exception:
+                return
+            now = time.monotonic()
+            if self._inflight:
+                quiet_since = None
+            elif quiet_since is None:
+                quiet_since = now
+            elif now - quiet_since >= idle_s:
+                return
 
     def _bid(self, bid: str) -> Any:
         if not _BID.match(bid):
@@ -163,6 +221,7 @@ class PlaywrightDriver:
 
     def fill_bid(self, bid: str, text: str) -> None:
         self._bid(bid).fill(text)
+        self._quiet()  # typing may start a search whose results the next page view needs
 
     def press_bid(self, bid: str, key: str) -> None:
         self._bid(bid).press(key)
@@ -170,10 +229,12 @@ class PlaywrightDriver:
 
     def select_bid(self, bid: str, option: str) -> None:
         self._bid(bid).select_option(label=option)
+        self._quiet()
 
     def scroll(self, direction: str) -> None:
         height = self.options.viewport[1]
         self.page.mouse.wheel(0, height if direction == "down" else -height)
+        self._quiet()
 
     def go_back(self) -> None:
         self.page.go_back()
@@ -411,7 +472,20 @@ class GitLabEnv:
 
     def _observe(self) -> Observation:
         driver = self._driver_or_start()
-        tree = prune_tree(driver.axtree(), self.options.max_axtree_chars)
+        try:
+            raw = driver.axtree()
+        except Exception:
+            if not driver.crashed():
+                raise
+            # A crashed tab would end the task; reopen it and let the agent carry on.
+            url = driver.recover()
+            note = (
+                f"the browser tab crashed and was reopened at {url}; "
+                "anything not yet saved on that page was lost"
+            )
+            self._last_error = f"{self._last_error}; {note}" if self._last_error else note
+            raw = driver.axtree()
+        tree = prune_tree(raw, self.options.max_axtree_chars)
         return Observation(
             url=driver.url(),
             title=driver.title(),
