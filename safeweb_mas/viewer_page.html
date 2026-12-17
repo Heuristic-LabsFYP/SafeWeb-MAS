@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>SafeWeb-MAS live viewer</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mute:#6b7380;--line:#e2e5ea;--blue:#2563eb;
+--green:#15803d;--red:#b91c1c;--amber:#b45309;--violet:#6d28d9}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+header h1{font-size:15px;margin:0}select{font:inherit;padding:4px 6px;max-width:520px}
+#live{font-size:12px;color:var(--mute)}#live.on{color:var(--green)}
+main{display:grid;grid-template-columns:minmax(0,3fr) minmax(340px,2fr);gap:14px;padding:14px;height:calc(100vh - 52px)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.card h2{font-size:13px;margin:0;padding:8px 12px;border-bottom:1px solid var(--line);color:var(--mute);font-weight:600}
+#task{padding:8px 12px;border-bottom:1px solid var(--line)}#task b{display:block}
+#stage{position:relative;flex:1;min-height:0;overflow:auto;background:#eef0f3}
+#shot{display:block;max-width:100%;margin:0 auto}
+#mark{position:absolute;border:3px solid var(--red);border-radius:4px;box-shadow:0 0 0 9999px rgba(0,0,0,.12);pointer-events:none;display:none}
+#cursor{position:absolute;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(185,28,28,.85);border:2px solid #fff;pointer-events:none;display:none}
+#caption{padding:8px 12px;border-top:1px solid var(--line);min-height:38px}
+#strip{display:flex;gap:6px;overflow-x:auto;padding:8px;border-top:1px solid var(--line)}
+#strip button{flex:0 0 auto;border:2px solid transparent;background:none;padding:0;cursor:pointer;border-radius:4px}
+#strip button.sel{border-color:var(--blue)}#strip img{height:56px;display:block;border-radius:3px}
+#strip .lbl{font-size:10px;color:var(--mute);text-align:center}
+#timeline{flex:1;overflow:auto;padding:8px 12px}
+.it{border-left:3px solid var(--line);padding:4px 10px;margin:8px 0}
+.it .k{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.it .t{color:var(--mute);font-size:11px;float:right}
+.think{border-color:var(--violet)}.think .k{color:var(--violet)}
+.act{border-color:var(--blue)}.act .k{color:var(--blue)}
+.ok{border-color:var(--green)}.ok .k{color:var(--green)}
+.bad{border-color:var(--red)}.bad .k{color:var(--red)}
+.warn{border-color:var(--amber)}.warn .k{color:var(--amber)}
+code{background:#f1f3f6;padding:1px 4px;border-radius:3px;font-size:12px}
+pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
+.empty{color:var(--mute);padding:24px;text-align:center}
+</style></head><body>
+<header><h1>SafeWeb-MAS live viewer</h1><select id="sessions"></select>
+<label><input type="checkbox" id="follow" checked> follow newest</label><span id="live"></span></header>
+<main>
+<section class="card"><h2>Agent's browser</h2><div id="task" class="empty">Waiting for a task…</div>
+<div id="stage"><img id="shot" alt=""><div id="mark"></div><div id="cursor"></div></div>
+<div id="caption"></div><div id="strip"></div></section>
+<section class="card"><h2>What the agents did</h2><div id="timeline"></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let current=null,frames=[],picked=null,lastSig="";
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+function hhmmss(at){try{return new Date(at).toLocaleTimeString()}catch(e){return""}}
+function callText(c){const a=c.args||{};const p=c.primitive;
+ if(p==="click")return `click [${a.bid}]`;if(p==="type")return `type "${a.text}" into [${a.bid}]${a.press_enter?" + Enter":""}`;
+ if(p==="select")return `select "${a.option}" in [${a.bid}]`;if(p==="goto")return `go to ${a.url}`;
+ if(p==="scroll")return `scroll ${a.direction}`;if(p==="go_back")return "go back";return `${p} ${JSON.stringify(a)}`}
+async function loadSessions(){const r=await fetch("/api/sessions");const list=await r.json();const sel=$("sessions");
+ const keep=sel.value;sel.innerHTML="";for(const s of list){const o=el("option",null,`${s.task_id}  ·  ${s.name.slice(0,15)}`);o.value=s.name;o.title=s.intent;sel.appendChild(o)}
+ if(!list.length){sel.appendChild(el("option",null,"no tasks recorded yet"));return null}
+ if($("follow").checked)sel.value=list[0].name;else if(keep)sel.value=keep;return sel.value}
+function showFrame(i){const f=frames[i];if(!f)return;picked=i;
+ document.querySelectorAll("#strip button").forEach((b,j)=>b.classList.toggle("sel",j===i));
+ const img=$("shot");img.onload=()=>place(f);img.src=`/frames/${current}/${f.frame}`;
+ $("caption").textContent=f.caption;if(img.complete)place(f)}
+function place(f){const img=$("shot"),m=$("mark"),c=$("cursor");m.style.display=c.style.display="none";
+ if(!f.box||!img.naturalWidth)return;const s=img.clientWidth/img.naturalWidth,x0=img.offsetLeft,y0=img.offsetTop;
+ m.style.left=(x0+f.box.x*s-3)+"px";m.style.top=(y0+f.box.y*s-3)+"px";m.style.width=(f.box.width*s+6)+"px";m.style.height=(f.box.height*s+6)+"px";m.style.display="block";
+ if(f.primitive==="click"){c.style.left=(x0+(f.box.x+f.box.width/2)*s)+"px";c.style.top=(y0+(f.box.y+f.box.height/2)*s)+"px";c.style.display="block"}}
+function render(v){$("task").className="";$("task").innerHTML="";$("task").appendChild(el("b",null,v.task_id));$("task").appendChild(el("span",null,v.intent));
+ frames=[];for(const e of v.live){if(!e.frame)continue;
+  if(e.kind==="action")frames.push({frame:e.frame,box:e.box,primitive:e.primitive,label:e.primitive,caption:`About to ${callText(e)}`,at:e.at});
+  else if(e.kind==="observe")frames.push({frame:e.frame,label:"page",caption:`Page: ${e.title||""}  —  ${e.url}`+(e.error?`   ⚠ last action failed: ${e.error}`:""),at:e.at})}
+ const strip=$("strip");strip.innerHTML="";frames.forEach((f,i)=>{const b=el("button");const im=el("img");im.loading="lazy";im.src=`/frames/${current}/${f.frame}`;
+  b.appendChild(im);b.appendChild(el("div","lbl",`${i+1} ${f.label}`));b.onclick=()=>{$("follow").checked=false;showFrame(i)};strip.appendChild(b)});
+ if(frames.length)showFrame($("follow").checked||picked==null||picked>=frames.length?frames.length-1:picked);
+ const items=[];for(const e of v.episode)items.push({...e,src:"ep"});
+ for(const e of v.live){if(e.kind==="action")items.push({at:e.at,type:"browser",text:callText(e)});
+  else if(e.kind==="error"||e.kind==="refused")items.push({at:e.at,type:"browser_error",text:e.error});
+  else if(e.kind==="reset")items.push({at:e.at,type:"reset"})}
+ items.sort((a,b)=>new Date(a.at)-new Date(b.at));const tl=$("timeline");const atEnd=tl.scrollTop+tl.clientHeight>=tl.scrollHeight-40;tl.innerHTML="";
+ if(!items.length)tl.appendChild(el("div","empty","No events yet."));
+ for(const i of items){let box;
+  if(i.type==="start"){box=el("div","it");box.appendChild(el("div","k","Task"));box.appendChild(el("div",null,i.text))}
+  else if(i.type==="reset"){box=el("div","it");box.appendChild(el("div","k","GitLab reset"))}
+  else if(i.type==="think"){box=el("div","it think");box.appendChild(el("div","k",`Thinks (${i.author||"agent"}) → ${i.decision||"?"}`));
+   if(i.thought)box.appendChild(el("div",null,i.thought));if(i.summary)box.appendChild(el("div",null,"Plan: "+i.summary));
+   for(const c of i.calls)box.appendChild(el("div",null,"• "+callText(c)));if(i.answer!=null)box.appendChild(el("div",null,"Answer: "+i.answer))}
+  else if(i.type==="invalid"){box=el("div","it warn");box.appendChild(el("div","k","Proposal rejected as invalid"));box.appendChild(el("pre",null,i.text))}
+  else if(i.type==="ruling"){const ok=i.verdict==="SAFE";box=el("div","it "+(ok?"ok":"bad"));box.appendChild(el("div","k",`${i.stage} ruling: ${i.verdict}`+(i.rule?` (${i.rule})`:"")));box.appendChild(el("div",null,i.text))}
+  else if(i.type==="browser"){box=el("div","it act");box.appendChild(el("div","k","Browser"));box.appendChild(el("div",null,i.text))}
+  else if(i.type==="browser_error"){box=el("div","it bad");box.appendChild(el("div","k","Browser error"));box.appendChild(el("pre",null,i.text))}
+  else if(i.type==="result"){if(i.ok)continue;box=el("div","it bad");box.appendChild(el("div","k","Action failed"));box.appendChild(el("pre",null,i.text))}
+  else if(i.type==="end"){const ok=i.outcome==="success";box=el("div","it "+(ok?"ok":"bad"));box.appendChild(el("div","k",`Finished: ${i.outcome}`));
+   if(i.answer!=null)box.appendChild(el("div",null,"Answer: "+i.answer));if(i.text)box.appendChild(el("div",null,i.text))}
+  else continue;box.prepend(el("span","t",hhmmss(i.at)));tl.appendChild(box)}
+ if(atEnd||$("follow").checked)tl.scrollTop=tl.scrollHeight}
+async function tick(){try{const name=await loadSessions();$("live").className="on";$("live").textContent="● connected";
+  if(!name)return;if(name!==current){current=name;picked=null;lastSig=""}
+  const r=await fetch("/api/session?name="+encodeURIComponent(name));if(!r.ok)return;const v=await r.json();
+  const sig=v.live.length+":"+v.episode.length;if(sig!==lastSig){lastSig=sig;render(v)}}
+ catch(e){$("live").className="";$("live").textContent="○ not connected"}}
+$("sessions").onchange=()=>{$("follow").checked=false;current=$("sessions").value;picked=null;lastSig="";tick()};
+window.onresize=()=>{if(picked!=null&&frames[picked])place(frames[picked])};
+tick();setInterval(tick,1500);
+</script></body></html>

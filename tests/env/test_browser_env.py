@@ -128,6 +128,9 @@ class FakeDriver:
     def screenshot(self):
         return b"\x89PNG fake"
 
+    def box(self, bid):
+        return {"x": 10.0, "y": 20.0, "width": 30.0, "height": 8.0}
+
     def close(self):
         self._do("close")
 
@@ -435,3 +438,30 @@ def test_live_gitlab_reset_observe_and_execute():
             await env.aclose()
 
     run(go())
+
+
+# -- live record --------------------------------------------------------------------------------
+
+
+def test_live_record_has_frames_and_targets_but_no_login(tasks_file, monkeypatch, tmp_path):
+    live = tmp_path / "live"
+    env, _, _ = started(tasks_file, monkeypatch, task="stwab/gitlab/0", live_dir=str(live))
+    run(env.execute(verified(call("type", bid="a12", text="hello", press_enter=True))))
+    run(env.execute(verified(call("goto", url="http://example.com/"))))
+    (folder,) = live.iterdir()
+    events = [json.loads(line) for line in (folder / "live.jsonl").read_text().splitlines()]
+    kinds = [e["kind"] for e in events]
+    assert kinds[:3] == ["task", "reset", "observe"] and "action" in kinds and "refused" in kinds
+    action = next(e for e in events if e["kind"] == "action")
+    assert action["primitive"] == "type" and action["args"]["text"] == "hello"
+    assert action["box"] == {"x": 10.0, "y": 20.0, "width": 30.0, "height": 8.0}
+    frames = [e["frame"] for e in events if e.get("frame")]
+    assert frames and all((folder / f).is_file() for f in frames)
+    assert "test-only-password" not in (folder / "live.jsonl").read_text()
+
+
+def test_live_record_is_off_by_default(tasks_file, monkeypatch, tmp_path):
+    monkeypatch.delenv("SAFEWEB_LIVE_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    env, _, _ = started(tasks_file, monkeypatch, task="stwab/gitlab/0")
+    assert env.live_root is None and not list(tmp_path.rglob("live.jsonl"))
