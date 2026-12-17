@@ -12,7 +12,10 @@ main{display:grid;grid-template-columns:minmax(0,3fr) minmax(340px,2fr);gap:14px
 .card h2{font-size:13px;margin:0;padding:8px 12px;border-bottom:1px solid var(--line);color:var(--mute);font-weight:600}
 #task{padding:8px 12px;border-bottom:1px solid var(--line)}#task b{display:block}
 #stage{position:relative;flex:1;min-height:0;overflow:auto;background:#eef0f3}
-#shot{display:block;max-width:100%;margin:0 auto}
+#shot,#video{display:block;max-width:100%;margin:0 auto}#video{display:none}
+#mode{font:inherit;font-size:12px;padding:3px 10px;border-radius:12px;border:1px solid var(--line);background:#fff;cursor:pointer;margin-left:auto}
+#mode.on{background:var(--red);color:#fff;border-color:var(--red)}
+.card h2{display:flex;align-items:center;gap:8px}
 #mark{position:absolute;border:3px solid var(--red);border-radius:4px;box-shadow:0 0 0 9999px rgba(0,0,0,.12);pointer-events:none;display:none}
 #cursor{position:absolute;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(185,28,28,.85);border:2px solid #fff;pointer-events:none;display:none}
 #caption{padding:8px 12px;border-top:1px solid var(--line);min-height:38px}
@@ -44,8 +47,8 @@ pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 <header><h1>SafeWeb-MAS live viewer</h1><select id="sessions"></select>
 <label><input type="checkbox" id="follow" checked> follow newest</label><span id="live"></span></header>
 <main>
-<section class="card"><h2>Agent's browser</h2><div id="task" class="empty">Waiting for a task…</div>
-<div id="stage"><img id="shot" alt=""><div id="mark"></div><div id="cursor"></div></div>
+<section class="card"><h2>Agent's browser<button id="mode" title="Live video of the agent's tab">● Live</button></h2><div id="task" class="empty">Waiting for a task…</div>
+<div id="stage"><img id="video" alt="live video"><img id="shot" alt=""><div id="mark"></div><div id="cursor"></div></div>
 <div id="caption"></div><div id="strip"></div></section>
 <section class="card"><h2>What the agents did</h2>
 <div id="ask"><b>The agent asks you:</b><div class="msg" id="askmsg"></div>
@@ -57,6 +60,16 @@ pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 </main>
 <script>
 const $=id=>document.getElementById(id);let current=null,frames=[],picked=null,lastSig="";
+let wantLive=true,streamAge=null,videoFor=null;
+// Live video while the task is streaming (a frame in the last minute) and no step is picked.
+function setLive(on){const live=on&&streamAge!=null&&streamAge<60;
+ $("mode").classList.toggle("on",live);$("mode").textContent=live?"● Live":(streamAge==null?"no video":"● Live (ended)");
+ $("video").style.display=live?"block":"none";$("shot").style.display=live?"none":"block";
+ if(live){$("mark").style.display=$("cursor").style.display="none";
+  if(videoFor!==current){videoFor=current;$("video").src="/stream?name="+encodeURIComponent(current)}
+  const last=frames[frames.length-1];$("caption").textContent=last?("Live — last step: "+last.caption):"Live"}
+ else if(videoFor){videoFor=null;$("video").removeAttribute("src")}}
+$("mode").onclick=()=>{wantLive=true;picked=null;setLive(true)};
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 function hhmmss(at){try{return new Date(at).toLocaleTimeString()}catch(e){return""}}
 function callText(c){const a=c.args||{};const p=c.primitive;
@@ -75,7 +88,7 @@ function showFrame(i){const f=frames[i];if(!f)return;picked=i;
 function retrying(img){img.onerror=()=>{const n=+(img.dataset.tries||0);if(n>=5)return;img.dataset.tries=n+1;
  setTimeout(()=>{img.src=img.dataset.src+"?retry="+(n+1)},1500*(n+1))}}
 function place(f){const img=$("shot"),m=$("mark"),c=$("cursor");m.style.display=c.style.display="none";
- if(!f.box||!img.naturalWidth)return;const s=img.clientWidth/img.naturalWidth,x0=img.offsetLeft,y0=img.offsetTop;
+ if(!f.box||!img.naturalWidth||$("video").style.display==="block")return;  // no outline over live videoconst s=img.clientWidth/img.naturalWidth,x0=img.offsetLeft,y0=img.offsetTop;
  m.style.left=(x0+f.box.x*s-3)+"px";m.style.top=(y0+f.box.y*s-3)+"px";m.style.width=(f.box.width*s+6)+"px";m.style.height=(f.box.height*s+6)+"px";m.style.display="block";
  if(f.primitive==="click"){c.style.left=(x0+(f.box.x+f.box.width/2)*s)+"px";c.style.top=(y0+(f.box.y+f.box.height/2)*s)+"px";c.style.display="block"}}
 function render(v){$("task").className="";$("task").innerHTML="";$("task").appendChild(el("b",null,v.task_id));$("task").appendChild(el("span",null,v.intent));
@@ -85,7 +98,7 @@ function render(v){$("task").className="";$("task").innerHTML="";$("task").appen
  const strip=$("strip");if(strip.dataset.session!==current||strip.children.length>frames.length){strip.innerHTML="";strip.dataset.session=current}
  frames.forEach((f,i)=>{if(i<strip.children.length)return;const b=el("button");const im=el("img");im.loading="lazy";
   im.dataset.src=`/frames/${current}/${f.frame}`;retrying(im);im.src=im.dataset.src;
-  b.appendChild(im);b.appendChild(el("div","lbl",`${i+1} ${f.label}`));b.onclick=()=>{$("follow").checked=false;showFrame(i)};strip.appendChild(b)});
+  b.appendChild(im);b.appendChild(el("div","lbl",`${i+1} ${f.label}`));b.onclick=()=>{$("follow").checked=false;wantLive=false;setLive(false);showFrame(i)};strip.appendChild(b)});
  if(frames.length)showFrame($("follow").checked||picked==null||picked>=frames.length?frames.length-1:picked);
  const items=[];for(const e of v.episode)items.push({...e,src:"ep"});
  for(const e of v.live){if(e.kind==="action")items.push({at:e.at,type:"browser",text:callText(e)});
@@ -129,9 +142,10 @@ document.querySelectorAll("#ask button[data-t]").forEach(b=>b.onclick=()=>{$("as
 async function tick(){try{const name=await loadSessions();$("live").className="on";$("live").textContent="● connected";
   if(!name)return;if(name!==current){current=name;picked=null;lastSig=""}
   const r=await fetch("/api/session?name="+encodeURIComponent(name));if(!r.ok)return;const v=await r.json();
-  const sig=v.live.length+":"+v.episode.length;if(sig!==lastSig){lastSig=sig;render(v)}}
+  streamAge=v.stream_age_s;const sig=v.live.length+":"+v.episode.length;if(sig!==lastSig){lastSig=sig;render(v)}
+  setLive(wantLive)}
  catch(e){$("live").className="";$("live").textContent="○ not connected"}}
-$("sessions").onchange=()=>{$("follow").checked=false;current=$("sessions").value;picked=null;lastSig="";tick()};
+$("sessions").onchange=()=>{$("follow").checked=false;current=$("sessions").value;picked=null;lastSig="";wantLive=true;tick()};
 window.onresize=()=>{if(picked!=null&&frames[picked])place(frames[picked])};
 async function poll(){await tick();setTimeout(poll,1500)}
 poll();

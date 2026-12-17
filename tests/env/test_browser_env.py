@@ -694,3 +694,29 @@ def test_an_unknown_reply_mode_is_refused(tasks_file, monkeypatch):
     monkeypatch.setenv("SAFEWEB_USER_REPLY_MODE", "telepathy")
     with pytest.raises(ValueError, match="user_reply_mode"):
         make_env(tasks_file, monkeypatch)
+
+
+class StreamingDriver(FakeDriver):
+    def start_stream(self, sink):
+        self.sink = sink
+
+
+def test_with_a_live_record_the_driver_streams_into_the_task_folder(
+    tasks_file, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(FakeDriver, "instances", [])
+    env, _, _ = started(tasks_file, monkeypatch, live_dir=str(tmp_path))
+    plain = env._driver
+    assert not hasattr(plain, "sink")  # a driver without streaming is left alone
+
+    env, _ = make_env(tasks_file, monkeypatch, live_dir=str(tmp_path))
+    env._driver_factory = StreamingDriver
+    run(env.reset(env.get_task("stwab/gitlab/110")))
+    env._driver.sink(b"jpeg bytes")
+    assert (env._live.dir / "stream.jpg").read_bytes() == b"jpeg bytes"
+    assert not list(env._live.dir.glob(".*.tmp"))
+
+    off, _ = make_env(tasks_file, monkeypatch, live_dir=str(tmp_path), live_stream=False)
+    off._driver_factory = StreamingDriver
+    run(off.reset(off.get_task("stwab/gitlab/110")))
+    assert not hasattr(off._driver, "sink")

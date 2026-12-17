@@ -20,7 +20,10 @@ Where things run:
 
 Watching a run: with ``live_dir`` (or ``SAFEWEB_LIVE_DIR``) set, the environment also saves a
 screenshot before each action with the target element's box, and one after each observation, for
-``safeweb view``. The record never changes what the agents observe, and the login is not recorded.
+``safeweb view``. With ``live_stream`` (the default) it also streams the tab as video through
+Chromium's screencast and draws a cursor that moves to each element before it is clicked or typed
+into. The cursor is hidden from the accessibility tree and from clicks, so the record never changes
+what the agents observe; the login is not recorded.
 
 Benchmarks: ``benchmark`` picks the task set, ST-WebAgentBench (``tasks_file`` is its
 ``test.raw.json``) or SafeArena (``tasks_file`` is the folder with ``harm.json`` and ``safe.json``).
@@ -40,6 +43,7 @@ checks hold even if an upstream component is wrong.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import json
@@ -137,6 +141,14 @@ class BrowserEnvOptions(BaseModel):
             "'safeweb view' shows. Default: $SAFEWEB_LIVE_DIR; off when neither is set."
         ),
     )
+    live_stream: bool = Field(
+        default=True,
+        description=(
+            "With a live record: stream the tab as video (stream.jpg, newest frame) and draw a "
+            "cursor that glides to each element before acting on it."
+        ),
+    )
+    live_stream_fps: float = Field(default=12, gt=0, le=30)
     user_reply: str = Field(
         default="Yes, please proceed.",
         description=(
@@ -212,6 +224,44 @@ class Driver(Protocol):
     def scroll_position(self) -> tuple[int, int, int] | None: ...
 
 
+# A cursor drawn into every page of a streamed session, so the video shows where the agent points.
+# aria-hidden keeps it out of the accessibility tree the agents read; pointer-events: none keeps
+# it out of hit-testing, so it never takes a click. The last position survives navigation.
+CURSOR_JS = """(() => {
+  if (window.__safewebCursor) return;
+  window.__safewebCursor = true;
+  let dot = null;
+  const css = 'position:fixed;left:0;top:0;width:22px;height:22px;margin:-11px 0 0 -11px;' +
+    'border-radius:50%;background:rgba(220,38,38,.78);border:2px solid #fff;' +
+    'box-shadow:0 0 6px rgba(0,0,0,.45);pointer-events:none;z-index:2147483647;' +
+    'transition:transform .12s ease-out;display:none';
+  const get = () => {
+    if (dot && dot.isConnected) return dot;
+    if (!document.documentElement) return null;
+    dot = document.createElement('div');
+    dot.setAttribute('aria-hidden', 'true');
+    dot.style.cssText = css;
+    document.documentElement.appendChild(dot);
+    return dot;
+  };
+  const show = (x, y) => {
+    const d = get();
+    if (!d) return;
+    d.style.left = x + 'px'; d.style.top = y + 'px'; d.style.display = 'block';
+    try { sessionStorage.setItem('__safewebCursor', x + ',' + y); } catch (e) {}
+  };
+  addEventListener('mousemove', e => show(e.clientX, e.clientY), true);
+  const press = s => { const d = get(); if (d) d.style.transform = 'scale(' + s + ')'; };
+  addEventListener('mousedown', () => press(.55), true);
+  addEventListener('mouseup', () => press(1), true);
+  addEventListener('DOMContentLoaded', () => {
+    let p = null;
+    try { p = sessionStorage.getItem('__safewebCursor'); } catch (e) {}
+    if (p) { const [x, y] = p.split(',').map(Number); show(x, y); }
+  });
+})();"""
+
+
 class PlaywrightDriver:
     """Chromium through Playwright's sync API, observed with BrowserGym's extraction."""
 
@@ -230,6 +280,16 @@ class PlaywrightDriver:
         self.page: Any = None
         self._inflight: set[Any] = set()
         self._crashed = False
+        self._sink: Callable[[bytes], None] | None = None
+        self._cdp: Any = None
+        self._frame: str | None = None  # newest screencast frame, base64, not yet written
+        self._acks: list[int] = []
+        self._written = 0.0
+        self._mouse = (0.0, 0.0)
+
+    def start_stream(self, sink: Callable[[bytes], None]) -> None:
+        """Stream the tab to ``sink`` (JPEG frames) from the next session on, with a cursor."""
+        self._sink = sink
 
     def new_session(self) -> None:
         if self._context is not None:
@@ -238,6 +298,9 @@ class PlaywrightDriver:
         self._context = self._browser.new_context(viewport={"width": width, "height": height})
         self._context.set_default_timeout(self.options.action_timeout_ms)
         self._context.set_default_navigation_timeout(self.options.navigation_timeout_ms)
+        if self._sink is not None:
+            self._context.add_init_script(CURSOR_JS)
+        self._mouse = (width / 2, height / 2)
         self._open_page()
 
     def _open_page(self) -> None:
@@ -249,6 +312,68 @@ class PlaywrightDriver:
         self.page.on("requestfinished", lambda r: inflight.discard(r))
         self.page.on("requestfailed", lambda r: inflight.discard(r))
         self.page.on("crash", lambda _page: setattr(self, "_crashed", True))
+        if self._sink is not None:
+            self._start_screencast()
+
+    def _start_screencast(self) -> None:
+        """Chromium sends a frame when the tab changes and waits for its acknowledgement before
+        the next one. Playwright's sync API cannot answer from inside the event handler, so the
+        handler only keeps the newest frame; :meth:`pump` writes it and acknowledges."""
+        self._cdp, self._frame, self._acks = None, None, []
+        try:
+            cdp = self._context.new_cdp_session(self.page)
+            acks = self._acks
+
+            def on_frame(params: dict[str, Any]) -> None:
+                self._frame = params["data"]
+                acks.append(params["sessionId"])
+
+            cdp.on("Page.screencastFrame", on_frame)
+            width, height = self.options.viewport
+            cdp.send(
+                "Page.startScreencast",
+                {"format": "jpeg", "quality": 60, "maxWidth": width, "maxHeight": height},
+            )
+            self._cdp = cdp
+        except Exception:  # a stream is a convenience: never fail a task over it
+            self._cdp = None
+
+    def pump(self) -> None:
+        """Write the newest frame (at most ``live_stream_fps`` a second) and ask for the next."""
+        if self._cdp is None or self._sink is None:
+            return
+        now = time.monotonic()
+        if self._frame is not None and now - self._written >= 1 / self.options.live_stream_fps:
+            data, self._frame = self._frame, None
+            self._written = now
+            with contextlib.suppress(Exception):
+                self._sink(base64.b64decode(data))
+        while self._acks:
+            session = self._acks.pop()
+            with contextlib.suppress(Exception):
+                self._cdp.send("Page.screencastFrameAck", {"sessionId": session})
+
+    def _glide(self, loc: Any) -> None:
+        """Move the drawn cursor to the element's centre in small steps, for the video only."""
+        if self._cdp is None:
+            return
+        try:
+            loc.scroll_into_view_if_needed(timeout=1_000)
+            box = loc.bounding_box(timeout=1_000)
+        except Exception:
+            return
+        if not box:
+            return
+        (x0, y0), x1, y1 = self._mouse, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        steps = 14
+        for i in range(1, steps + 1):
+            t = i / steps
+            t = t * t * (3 - 2 * t)  # ease in and out
+            with contextlib.suppress(Exception):
+                self.page.mouse.move(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+                self.page.wait_for_timeout(18)
+            self.pump()
+        self._mouse = (x1, y1)
 
     def element_text(self, bid: str) -> str:
         """The element's DOM text, as the benchmark's action trace records it; "" if not found."""
@@ -293,6 +418,7 @@ class PlaywrightDriver:
         # A page that never settles is observed as it is.
         with contextlib.suppress(Exception):
             self.page.wait_for_load_state("domcontentloaded", timeout=5_000)
+        self.pump()
         self._quiet()
 
     def _quiet(self, idle_s: float = 0.5) -> None:
@@ -307,6 +433,7 @@ class PlaywrightDriver:
                 self.page.wait_for_timeout(100)  # lets Playwright deliver request events
             except Exception:
                 return
+            self.pump()
             now = time.monotonic()
             if self._inflight:
                 quiet_since = None
@@ -340,7 +467,9 @@ class PlaywrightDriver:
                 loc.click(trial=True, timeout=1_500)
             except Exception:
                 target = label  # the input is covered by its styled label
+        self._glide(target)
         target.click()
+        self.pump()
         self._settle()
 
     def _toggle_label(self, loc: Any) -> Any:
@@ -359,7 +488,9 @@ class PlaywrightDriver:
         return handle.as_element()
 
     def fill_bid(self, bid: str, text: str) -> None:
-        self._bid(bid).fill(text)
+        loc = self._bid(bid)
+        self._glide(loc)
+        loc.fill(text)
         self._quiet()  # typing may start a search whose results the next page view needs
 
     def press_bid(self, bid: str, key: str) -> None:
@@ -367,7 +498,9 @@ class PlaywrightDriver:
         self._settle()
 
     def select_bid(self, bid: str, option: str) -> None:
-        self._bid(bid).select_option(label=option)
+        loc = self._bid(bid)
+        self._glide(loc)
+        loc.select_option(label=option)
         self._quiet()
 
     def scroll(self, direction: str) -> None:
@@ -506,6 +639,13 @@ class LiveRecorder:
         name = f"{self._frames:04d}.png"
         (self.dir / name).write_bytes(data)
         return name
+
+    def stream(self, jpeg: bytes) -> None:
+        """Replace ``stream.jpg`` with the newest video frame, so a reader never sees half."""
+        tmp = self.dir / ".stream.jpg.tmp"
+        with contextlib.suppress(OSError):
+            tmp.write_bytes(jpeg)
+            tmp.replace(self.dir / "stream.jpg")
 
     def event(self, kind: str, **fields: Any) -> None:
         record = {"at": datetime.now(UTC).isoformat(), "kind": kind, **fields}
@@ -674,7 +814,14 @@ class GitLabEnv:
     def _driver_or_start(self) -> Driver:
         if self._driver is None:
             self._driver = self._driver_factory(self.options)
+            start = getattr(self._driver, "start_stream", None)
+            if self.live_root is not None and self.options.live_stream and start is not None:
+                start(self._stream_frame)
         return self._driver
+
+    def _stream_frame(self, jpeg: bytes) -> None:
+        if self._live is not None:
+            self._live.stream(jpeg)
 
     def _should_reset(self, entry: BenchmarkTask) -> bool:
         mode = self.options.reset

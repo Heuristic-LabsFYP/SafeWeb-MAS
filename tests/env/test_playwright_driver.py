@@ -2,6 +2,8 @@
 
 Skipped where no browser can start (CI installs neither)."""
 
+import base64
+
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -58,3 +60,25 @@ def test_click_reaches_toggles_covered_by_their_label_and_plain_elements(driver)
     assert not checked(driver, "13")  # a second click unchecks, as with the input itself
     driver.click_bid("14")
     assert driver.page.locator('[bid="14"]').text_content() == "clicked"
+
+
+def test_a_streamed_session_shows_a_cursor_the_agents_never_see(driver):
+    frames: list[bytes] = []
+    driver.start_stream(frames.append)
+    try:
+        driver.new_session()
+        # A real navigation, as on a site: the cursor script runs on every new document.
+        driver.page.goto("data:text/html;base64," + base64.b64encode(PAGE.encode()).decode())
+        before = driver.axtree()
+        driver.click_bid("14")  # glides there, then clicks
+        assert driver.page.locator('[bid="14"]').text_content() == "clicked"
+        assert frames and all(f.startswith(b"\xff\xd8") for f in frames)  # JPEG frames
+        cursor = driver.page.locator("div[aria-hidden=true]")
+        assert cursor.count() == 1
+        assert cursor.evaluate("e => getComputedStyle(e).pointerEvents") == "none"
+        # What the agents read gains nothing but the clicked button's new state: no cursor.
+        added = set(driver.axtree().splitlines()) - set(before.splitlines())
+        assert added == {"\t[14] button 'clicked', focused"}
+    finally:
+        driver._sink = None  # back to a plain session for the other tests
+        driver.new_session()

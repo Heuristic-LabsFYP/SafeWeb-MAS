@@ -12,6 +12,10 @@ It reads two things and changes neither (the one thing it writes is described be
 * the episode logs of the runs (``<runs>/<experiment>/<run_id>/episodes/*.jsonl``), matched to a
   task by its id and start time.
 
+Live video: when the environment streams (``live_stream``, the default), each task folder holds
+``stream.jpg``, the newest frame of the agent's tab with a drawn cursor. ``/stream?name=<task>``
+serves it as MJPEG (``multipart/x-mixed-replace``), which an ``<img>`` shows as video.
+
 Answering the agent: when the environment runs with ``user_reply_mode: viewer``, the agent's
 ``ask_user`` questions appear on the page with a reply box. A reply is saved as
 ``<live task folder>/replies/<question id>.json``, which the environment is waiting for. Only a
@@ -24,6 +28,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,6 +39,8 @@ PAGE_FILE = Path(__file__).with_name("viewer_page.html")
 
 _NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 _QID = re.compile(r"^q[0-9]{1,6}$")
+STREAM = "stream.jpg"
+KEEPALIVE_S = 1.0  # resend the frame this often, so a closed page is noticed and its thread ends
 MAX_REPLY = 2000
 
 
@@ -215,7 +222,16 @@ def session_view(live_root: Path, runs_root: Path, name: str) -> dict[str, Any]:
         "live": live,
         "episode": items,
         "episode_path": str(episode) if episode else None,
+        "stream_age_s": stream_age(live_root / name),
     }
+
+
+def stream_age(folder: Path) -> float | None:
+    """Seconds since the newest video frame, or None when the task has no stream."""
+    try:
+        return max(0.0, time.time() - (folder / STREAM).stat().st_mtime)
+    except OSError:
+        return None
 
 
 def make_handler(live_root: Path, runs_root: Path) -> type[BaseHTTPRequestHandler]:
@@ -247,6 +263,8 @@ def make_handler(live_root: Path, runs_root: Path) -> type[BaseHTTPRequestHandle
                     self._json(session_view(live_root, runs_root, q.get("name", [""])[0]))
                 except KeyError:
                     self._json({"error": "no such session"}, 404)
+            elif url.path == "/stream":
+                self._stream(q.get("name", [""])[0])
             elif url.path.startswith("/frames/"):
                 parts = url.path.split("/")
                 if len(parts) != 4 or not all(_NAME.match(x) for x in parts[2:]):
@@ -259,6 +277,39 @@ def make_handler(live_root: Path, runs_root: Path) -> type[BaseHTTPRequestHandle
                 self._send(200, path.read_bytes(), "image/png", cache=True)
             else:
                 self._json({"error": "not found"}, 404)
+
+        def _stream(self, name: str) -> None:
+            """The newest frames of ``name`` as MJPEG, until the page closes the connection."""
+            if not _NAME.match(name) or not (live_root / name / "live.jsonl").is_file():
+                self._json({"error": "no such session"}, 404)
+                return
+            path = live_root / name / STREAM
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            seen, sent, sent_at, data = -1, -1, 0.0, b""
+            try:
+                while True:
+                    try:
+                        stamp = path.stat().st_mtime_ns
+                        if stamp != seen:
+                            data, seen = path.read_bytes(), stamp
+                    except OSError:
+                        pass  # no frame yet, or being replaced
+                    now = time.monotonic()
+                    if data and (seen != sent or now - sent_at >= KEEPALIVE_S):
+                        self.wfile.write(
+                            b"--frame\r\nContent-Type: image/jpeg\r\n"
+                            + f"Content-Length: {len(data)}\r\n\r\n".encode()
+                            + data
+                            + b"\r\n"
+                        )
+                        self.wfile.flush()
+                        sent, sent_at = seen, now
+                    time.sleep(0.04)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return  # the page went away
 
         def do_POST(self) -> None:
             if urlsplit(self.path).path != "/api/reply":

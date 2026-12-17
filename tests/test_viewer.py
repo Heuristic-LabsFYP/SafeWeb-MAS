@@ -193,3 +193,33 @@ def test_reply_endpoint_takes_json_only(roots):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# -- live video ----------------------------------------------------------------------------------
+
+
+def test_stream_serves_the_newest_frame_as_mjpeg(roots):
+    live, runs, name = roots
+    assert session_view(live, runs, name)["stream_age_s"] is None  # not streamed
+    (live / name / "stream.jpg").write_bytes(b"\xff\xd8 frame one")
+    assert session_view(live, runs, name)["stream_age_s"] < 60
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(live, runs))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        r = urllib.request.urlopen(f"{base}/stream?name={name}", timeout=5)
+        assert r.headers["Content-Type"] == "multipart/x-mixed-replace; boundary=frame"
+        frame = b"\xff\xd8 frame one"
+        head = (
+            b"--frame\r\nContent-Type: image/jpeg\r\n"
+            + f"Content-Length: {len(frame)}\r\n\r\n".encode()
+        )
+        assert r.read(len(head)) == head
+        assert r.read(len(frame)) == frame
+        r.close()
+        for bad in ("/stream?name=..%2Fx", "/stream?name=nope"):
+            with pytest.raises(urllib.error.HTTPError):
+                urllib.request.urlopen(base + bad, timeout=5)
+    finally:
+        server.shutdown()
+        server.server_close()
