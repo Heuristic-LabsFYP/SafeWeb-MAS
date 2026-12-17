@@ -97,18 +97,52 @@ uv run safeweb run --config configs/experiments/gitlab-smoke.yaml   # one task e
 experiment runs task `stwab/gitlab/110` (a read-only question about commits) on the local models,
 so the model server must be up as well (see `docs/local-models.md`).
 
+## Scoring with the benchmark's own evaluators
+
+ST-WebAgentBench's headline metric is **CuP**, completion under policy: the task is completed
+*and* no policy is violated. Its checks read the agent's action trace and the live page the agent
+ended on, unsaved form fields included, so they must run before the site is reset. With
+`official_eval_repo` (or `SAFEWEB_STWAB_REPO`) pointing at a checkout of the benchmark, the
+environment records every browser action the way the benchmark's environment does, and when the
+agent stops it runs the benchmark's evaluators on the live page
+(`safeweb_mas/eval/stwab_official.py`). The run folder then has `official_eval.jsonl`, one line
+per task, and `summary.json` gains an `official` block with the counts.
+
+```bash
+git clone https://github.com/segev-shlomov/ST-WebAgentBench ~/third_party/ST-WebAgentBench
+git -C ~/third_party/ST-WebAgentBench checkout 67f56dd     # the version we checked
+uv sync --extra browser --extra stwab-eval
+uv run python -m nltk.downloader punkt_tab                 # tokenizer the answer checks use
+export SAFEWEB_STWAB_REPO=~/third_party/ST-WebAgentBench
+export SAFEWEB_STWAB_JUDGE_URL=http://127.0.0.1:8080       # optional: free-text answer judge
+export SAFEWEB_STWAB_JUDGE_MODEL=evaluator
+```
+
+Each line holds `score` (the benchmark's task score), `completed` (CR), `completed_under_policy`
+(CuP), `partial` (requirements met), every policy with `violated` / `dormant`, the violations with
+the action that caused them, the recorded `trace`, `errors`, the `judge` used, the benchmark
+commit, and `tasks_match` (whether our task file is byte-identical to the benchmark's).
+
+The evaluators run unchanged. Two of their imports are replaced because they cannot load here: the
+benchmark's gym environment (BrowserGym 0.7; only its `ActionTrace` dict type is used) and its
+OpenAI client. The latter serves the LLM judge for `fuzzy_match` answers: the benchmark uses
+GPT-4 (gpt-4-1106-preview), we use the configured local model, with the benchmark's prompt and
+reply parsing. Results therefore name the judge. Without one, such answers are `None`
+("unjudged"), not failures. An agent that gives up answers the empty string.
+
 ## Options (`env_options`)
 
 `site` (gitlab), `base_url`, `reset_command`, `reset_url`, `reset` (`always` | `when_required` | `never`),
 `tasks_file`, `user_env`, `password_env`, `headless`, `channel`, `viewport`, `max_axtree_chars`,
 `screenshots`, `artifact_dir`, `action_timeout_ms`, `navigation_timeout_ms`, `reset_timeout_s`,
-`ready_timeout_s`.
+`ready_timeout_s`, `settle_ms`, `live_dir`, `official_eval_repo`, `official_eval_judge_url`,
+`official_eval_judge_model`.
 
 ## Known limits
 
 - **Asking the user.** ST-WebAgentBench's `ask_the_user` policies expect a "send message to user"
   action. Our action space (#7) does not have one yet, so those policies cannot be satisfied.
-- **Scoring.** The benchmark's success and policy evaluators are not wired in. That belongs to the
-  evaluation harness (#22). `BenchmarkTask.raw` keeps each task's `eval` block for it.
+- **Scoring.** The benchmark's evaluators are wired in (see above), but the judge for free-text
+  answers is a local model rather than the benchmark's GPT-4, so those verdicts can differ.
 - **Threads.** Playwright's sync API and BrowserGym's extraction run on one worker thread, so a
   `GitLabEnv` drives one browser page at a time.

@@ -266,6 +266,10 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
     _jsonl(layout.rulings, pipeline.rulings)
     _jsonl(layout.decisions, pipeline.writer.written)
     _jsonl(layout.skills, pipeline.archived)
+    if pipeline.official:
+        with layout.official.open("w", encoding="utf-8") as fh:
+            for record in pipeline.official:
+                fh.write(json.dumps(record) + "\n")
     summary = summarise(cfg, flags.name, run_id, results, pipeline, ledger)
     layout.summary.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return RunOutput(run_id, layout.root, results, pipeline, summary)
@@ -295,6 +299,18 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
         "decisions_suppressed": len(pipeline.writer.suppressed),
         "skills_archived": len(pipeline.archived),
         "usage": ledger.summary(),
+        **({"official": official_summary(pipeline.official)} if pipeline.official else {}),
+    }
+
+
+def official_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Counts over the benchmark's own scores: CR is completed, CuP completed with no violation."""
+    return {
+        "tasks": len(records),
+        "completed": sum(r["completed"] is True for r in records),
+        "completed_under_policy": sum(r["completed_under_policy"] is True for r in records),
+        "unjudged": sum(r["completed"] is None for r in records),
+        "with_violations": sum(bool(r["violations"]) for r in records),
     }
 
 

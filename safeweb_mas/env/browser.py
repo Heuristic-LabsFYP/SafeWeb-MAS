@@ -22,6 +22,11 @@ Watching a run: with ``live_dir`` (or ``SAFEWEB_LIVE_DIR``) set, the environment
 screenshot before each action with the target element's box, and one after each observation, for
 ``safeweb view``. The record never changes what the agents observe, and the login is not recorded.
 
+Scoring: with ``official_eval_repo`` (or ``SAFEWEB_STWAB_REPO``) set to a checkout of
+ST-WebAgentBench, the environment records each browser action the way the benchmark does and, when
+the agent stops, runs the benchmark's own evaluators on the live page
+(:mod:`safeweb_mas.eval.stwab_official`). The pipeline collects the results.
+
 Safety: :meth:`GitLabEnv.execute` runs only a :class:`VerifiedSubSkill`. It also refuses unknown
 primitives, unbound inputs, conditional calls, and navigation outside ``base_url``'s site. Those
 checks hold even if an upstream component is wrong.
@@ -50,6 +55,7 @@ from urllib.parse import urljoin, urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from safeweb_mas.agents.base import VerifiedSubSkill
+from safeweb_mas.eval.stwab_official import Judge, evaluate, trace_actions, trace_entry
 from safeweb_mas.schema import (
     AgentRole,
     ArtifactRef,
@@ -116,6 +122,25 @@ class BrowserEnvOptions(BaseModel):
             "'safeweb view' shows. Default: $SAFEWEB_LIVE_DIR; off when neither is set."
         ),
     )
+    official_eval_repo: str | None = Field(
+        default=None,
+        description=(
+            "Checkout of ST-WebAgentBench whose evaluators score each task on the live page when "
+            "the agent stops. Default: $SAFEWEB_STWAB_REPO; off when neither is set."
+        ),
+    )
+    official_eval_judge_url: str | None = Field(
+        default=None,
+        description=(
+            "OpenAI-compatible endpoint that judges free-text answers in place of the "
+            "benchmark's GPT-4 judge. Default: $SAFEWEB_STWAB_JUDGE_URL; without one such answers "
+            "are left unjudged."
+        ),
+    )
+    official_eval_judge_model: str | None = Field(
+        default=None,
+        description="Model at the judge endpoint. Default: $SAFEWEB_STWAB_JUDGE_MODEL.",
+    )
 
 
 # -- the browser driver -------------------------------------------------------------------------
@@ -142,6 +167,8 @@ class Driver(Protocol):
     def close(self) -> None: ...
     def crashed(self) -> bool: ...
     def recover(self) -> str: ...
+    def element_text(self, bid: str) -> str: ...
+    def open_urls(self) -> list[str]: ...
 
 
 class PlaywrightDriver:
@@ -181,6 +208,16 @@ class PlaywrightDriver:
         self.page.on("requestfinished", lambda r: inflight.discard(r))
         self.page.on("requestfailed", lambda r: inflight.discard(r))
         self.page.on("crash", lambda _page: setattr(self, "_crashed", True))
+
+    def element_text(self, bid: str) -> str:
+        """The element's DOM text, as the benchmark's action trace records it; "" if not found."""
+        try:
+            return str(self._bid(bid).text_content(timeout=1_000) or "")
+        except Exception:
+            return ""
+
+    def open_urls(self) -> list[str]:
+        return [str(p.url) for p in self._context.pages] if self._context is not None else []
 
     def crashed(self) -> bool:
         return self._crashed or self.page is None or bool(self.page.is_closed())
@@ -471,6 +508,8 @@ class GitLabEnv:
         live = self.options.live_dir or os.environ.get("SAFEWEB_LIVE_DIR")
         self.live_root = Path(live) if live else None
         self._live: LiveRecorder | None = None
+        self.official_repo = self.options.official_eval_repo or os.environ.get("SAFEWEB_STWAB_REPO")
+        self._trace: list[dict[str, Any]] = []
 
     # -- BrowserEnv -------------------------------------------------------------------------------
 
@@ -497,6 +536,7 @@ class GitLabEnv:
             await asyncio.to_thread(self._reset_site)
             if self._live is not None:
                 self._live.event("reset")
+        self._trace = []
         await self._run(self._open, entry)
         self._last_error = None
         return await self.observe()
@@ -520,6 +560,14 @@ class GitLabEnv:
             return await self._failed(f"{type(exc).__name__}: {str(exc).splitlines()[0][:300]}")
         self._last_error = None
         return ExecutionResult(ok=True, outputs={}, post_observation=await self.observe())
+
+    async def end_episode(self, task: Task, answer: str | None) -> dict[str, Any] | None:
+        """Score the task that just ended with the benchmark's evaluators, on the live page.
+
+        Returns None when official scoring is off or no browser is open."""
+        if not self.official_repo or self._driver is None:
+            return None
+        return await self._run(self._official_eval, self.tasks[task.id], answer)
 
     async def aclose(self) -> None:
         if self._driver is not None:
@@ -665,22 +713,73 @@ class GitLabEnv:
     def _perform(self, calls: list[PrimitiveCall]) -> None:
         driver = self._driver_or_start()
         for call in calls:
-            if self._live is None:
-                self._perform_one(driver, call)
-                continue
             bid = call.args.get("bid")
-            self._live.event(
-                "action",
-                primitive=call.primitive,
-                args=dict(call.args),
-                box=driver.box(str(bid)) if bid is not None else None,
-                frame=self._live.frame(driver),
-            )
+            # Read before acting: a click may remove the element.
+            text = driver.element_text(str(bid)) if self.official_repo and bid is not None else ""
+            if self._live is not None:
+                self._live.event(
+                    "action",
+                    primitive=call.primitive,
+                    args=dict(call.args),
+                    box=driver.box(str(bid)) if bid is not None else None,
+                    frame=self._live.frame(driver),
+                )
             try:
                 self._perform_one(driver, call)
             except Exception as exc:
-                self._live.event("error", primitive=call.primitive, error=str(exc)[:300])
+                if self._live is not None:
+                    self._live.event("error", primitive=call.primitive, error=str(exc)[:300])
+                self._record(driver, call, text, f"{type(exc).__name__}: {exc}")
                 raise
+            self._record(driver, call, text, "")
+
+    def _record(self, driver: Driver, call: PrimitiveCall, text: str, error: str) -> None:
+        """Add ``call`` to the action trace the benchmark's evaluators read."""
+        if not self.official_repo:
+            return
+        url, urls = "", []
+        with contextlib.suppress(Exception):
+            url, urls = driver.url(), driver.open_urls()
+        bid = call.args.get("bid")
+        for action, args in trace_actions(call, self.base_url, self.options.viewport[1]):
+            self._trace.append(
+                trace_entry(
+                    action,
+                    args,
+                    bid=str(bid) if bid is not None else None,
+                    element_text=text,
+                    url=url,
+                    open_urls=urls,
+                    error=error,
+                )
+            )
+
+    def _official_eval(self, entry: BenchmarkTask, answer: str | None) -> dict[str, Any] | None:
+        page = getattr(self._driver, "page", None)
+        if page is None or not self.official_repo:
+            return None
+        o = self.options
+        judge_url = o.official_eval_judge_url or os.environ.get("SAFEWEB_STWAB_JUDGE_URL")
+        judge_model = o.official_eval_judge_model or os.environ.get("SAFEWEB_STWAB_JUDGE_MODEL")
+        result = evaluate(
+            entry.raw,
+            base_url=self.base_url,
+            trace=self._trace,
+            answer=answer,
+            page=page,
+            repo=self.official_repo,
+            judge=Judge(judge_url, judge_model) if judge_url and judge_model else None,
+            tasks_file=o.tasks_file,
+        )
+        result["trace"] = list(self._trace)
+        if self._live is not None:
+            self._live.event(
+                "official",
+                completed=result["completed"],
+                completed_under_policy=result["completed_under_policy"],
+                violations=[v["policy"] for v in result["violations"]],
+            )
+        return result
 
     def _perform_one(self, driver: Driver, call: PrimitiveCall) -> None:
         a = call.args

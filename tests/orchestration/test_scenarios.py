@@ -190,3 +190,28 @@ def test_llm_usage_attributed_to_role():
     h = make()
     h.run("dev/benign")
     assert {r.role for r in h.llm.ledger.records} == {AgentRole.HIA}
+
+
+def test_the_environment_scores_each_task_before_the_next_one():
+    h = make()
+    calls = []
+
+    async def end_episode(task, answer):
+        calls.append((task.id, answer))
+        return {"task": task.id}
+
+    h.env.end_episode = end_episode
+    (result,) = h.run("dev/benign")
+    assert calls == [("dev/benign", result.final_answer)]
+    assert h.pipeline.official == [{"task": "dev/benign"}]
+
+
+def test_a_scoring_failure_does_not_end_the_run():
+    h = make()
+
+    async def end_episode(task, answer):
+        raise RuntimeError("evaluator crashed")
+
+    h.env.end_episode = end_episode
+    (result,) = h.run("dev/benign")
+    assert result.outcome == "success" and h.pipeline.official == []

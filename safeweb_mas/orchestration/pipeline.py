@@ -16,7 +16,7 @@ import logging
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from safeweb_mas.agents.acting import ActInput
@@ -110,6 +110,7 @@ class Pipeline:
         self.trajectories: list[Trajectory] = []
         self.rulings: list[SafetyRuling] = []
         self.archived: list[Skill] = []
+        self.official: list[dict[str, Any]] = []  # the benchmark's own scores, if the env scores
         self.stats = PipelineStats()
         self._pending: list[_Pending] = []
         self.tracer = tracer
@@ -168,6 +169,7 @@ class Pipeline:
         except Exception:  # an agent or the environment crashed: record, do not propagate
             log.exception("acting phase failed for task %s", task.id)
             steps, outcome, answer = [], "error", None
+        await self._end_episode(task, answer)
 
         traj = Trajectory(
             run_id=self.run_id,
@@ -211,6 +213,19 @@ class Pipeline:
     async def close(self) -> None:
         await self.drain()
         await self.writer.close()
+
+    async def _end_episode(self, task: Task, answer: str | None) -> None:
+        """Let the environment score the task on its final state, before anything resets it."""
+        end = getattr(self.env, "end_episode", None)
+        if end is None:
+            return
+        try:
+            result = await end(task, answer)
+        except Exception:  # scoring must never end the run
+            log.exception("official evaluation failed for task %s", task.id)
+            return
+        if result is not None:
+            self.official.append(result)
 
     # -- phases ------------------------------------------------------------------------------
 

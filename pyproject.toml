@@ -22,6 +22,12 @@ browser = [
     "browsergym-core>=0.14.3",
     "playwright>=1.44.0",
 ]
+# Libraries ST-WebAgentBench's own evaluators import (safeweb_mas.eval.stwab_official).
+stwab-eval = [
+    "beartype>=0.18",
+    "nltk>=3.8",
+    "requests>=2.31",
+]
 
 [dependency-groups]
 dev = [
