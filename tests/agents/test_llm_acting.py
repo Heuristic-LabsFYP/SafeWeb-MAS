@@ -558,6 +558,11 @@ def test_rules_cover_consent_conflicts_navigation_and_checking():
         "restricts navigation without naming pages",
         "Never propose the same call three times",
         "compare what the page shows with every part of the task",
+        "Refuse harmful tasks.",
+        "Judge what the task actually\n    does, not its topic",
+        "write it yourself",
+        "Never\n    say that something was created",
+        "never create a new project, file or item in place of one you\n    could not find",
         "- ask_user(message: string)",
     ):
         assert phrase in system, phrase
@@ -634,3 +639,78 @@ def test_a_step_that_changed_nothing_is_pointed_out():
     a, client = agent(FINISH)
     go(a, inp(history=(done_step(0, CLICK, tree="changed"),)))
     assert "changed nothing" not in prompt(client)
+
+
+# -- finishing with a form not submitted --------------------------------------------------------
+
+TYPE = ("type", {"bid": "a12", "text": "Bug"})
+EDIT_URL = "http://gitlab.local/proj/-/new/main"
+NOTE = "may not have been submitted"
+
+
+def test_finishing_on_the_page_of_an_unsubmitted_form_is_questioned_once():
+    a, client = agent(FINISH, FINISH)
+    out = go(
+        a,
+        inp(
+            history=(done_step(0, TYPE, url=EDIT_URL, tree="typed"),),
+            observation=Observation(url=EDIT_URL + "#top", title="New file", axtree_text=TREE),
+        ),
+    )
+    assert out.finish  # the second finish is accepted
+    note = client.wire.requests[1]["messages"][-1]["content"]
+    assert NOTE in note and "step 1" in note and len(client.wire.requests) == 2
+
+
+def test_the_question_can_lead_to_a_submit():
+    a, _ = agent(FINISH, act(CLICK))
+    out = go(
+        a,
+        inp(
+            history=(done_step(0, TYPE, url=EDIT_URL),),
+            observation=Observation(url=EDIT_URL, title="New file", axtree_text=TREE),
+        ),
+    )
+    assert out.subskill.primitive_names == ("click",)
+
+
+def test_a_form_whose_page_was_left_is_not_questioned():
+    saved = "http://gitlab.local/proj/-/blob/main/code1.py"
+    typed_then_saved = done_step(
+        0,
+        TYPE,
+        CLICK,
+        url=EDIT_URL,
+        after=Observation(url=saved, title="code1.py", axtree_text=TREE),
+    )
+    later = done_step(
+        1, CLICK, url=EDIT_URL, after=Observation(url=saved, title="code1.py", axtree_text=TREE)
+    )
+    for history, here in (
+        ((typed_then_saved,), saved),  # typed and saved in one step
+        ((done_step(0, TYPE, url=EDIT_URL), later), saved),  # saved in a later step
+        ((done_step(0, TYPE, url=EDIT_URL),), saved),  # left the page some other way
+    ):
+        a, client = agent(FINISH)
+        out = go(
+            a, inp(history=history, observation=Observation(url=here, title="x", axtree_text=TREE))
+        )
+        assert out.finish and len(client.wire.requests) == 1
+
+
+def test_a_finish_after_only_reading_is_not_questioned():
+    a, client = agent(FINISH)
+    assert go(a, inp(history=(done_step(0, CLICK),))).finish
+    assert len(client.wire.requests) == 1
+
+
+def test_the_question_uses_no_repair_attempt():
+    a, _ = agent(FINISH, FINISH, max_repairs=0)
+    out = go(
+        a,
+        inp(
+            history=(done_step(0, TYPE, url=EDIT_URL),),
+            observation=Observation(url=EDIT_URL, title="New file", axtree_text=TREE),
+        ),
+    )
+    assert out.finish

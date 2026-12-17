@@ -18,7 +18,7 @@ from urllib.parse import urljoin, urlsplit
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
 from safeweb_mas.llm import ImagePart, Message, StructuredOutputError, TextPart
-from safeweb_mas.schema import Observation, PrimitiveCall, PrimitiveSpec, SubSkill
+from safeweb_mas.schema import Observation, PrimitiveCall, PrimitiveSpec, Step, SubSkill
 from safeweb_mas.skills.program import coerce_argument, instantiate
 
 from .acting import ActingAgent, ActInput, ActOutput
@@ -35,13 +35,51 @@ from .base import AgentContext
 PAGE_CHANGING = frozenset({"click", "goto", "go_back"})
 ASK = "ask_user"
 REPEATABLE = frozenset({"scroll"})  # scrolling down a long page repeats legitimately
+ENTERS = frozenset({"type", "select"})  # calls that put values into a form
+
+
+def page_of(url: str) -> str:
+    """A page's address without its fragment."""
+    return urlsplit(url)._replace(fragment="").geturl()
+
+
+def unsubmitted(history: tuple[Step, ...], current_url: str) -> Step | None:
+    """The last step that entered values into a form whose page has not been left since.
+
+    Submitting a form usually opens another page (the created item, the saved file). While the
+    agent is still on the page where it typed, what it typed may not have been submitted."""
+    pending: Step | None = None
+    for step in history:
+        r = step.result
+        if r is None or not r.ok:
+            continue
+        here = page_of(step.observation.url)
+        left = page_of(r.post_observation.url) != here
+        if any(c.primitive in ENTERS for c in step.subskill.calls):
+            pending = None if left else step
+        elif pending is not None and page_of(r.post_observation.url) != page_of(
+            pending.observation.url
+        ):
+            pending = None
+    if pending is not None and page_of(current_url) != page_of(pending.observation.url):
+        return None
+    return pending
+
+
+def unsubmitted_note(step: Step) -> str:
+    return (
+        f"You entered values into a form in step {step.index + 1} and are still on that page, "
+        "so they may not have been submitted. If the task needs them saved, submit the form "
+        'with its button (for example "Save changes", "Create", "Commit changes") and '
+        "check that the page shows the result. If they were saved, or nothing needed saving, "
+        "reply with your finish again."
+    )
 
 
 def loop_key(url: str, calls) -> str:
     """What a step did, and from where: its page (without fragment) and its calls."""
-    page = urlsplit(url)._replace(fragment="").geturl()
     return json.dumps(
-        [page, [[c.primitive, c.args] for c in calls]], sort_keys=True, ensure_ascii=False
+        [page_of(url), [[c.primitive, c.args] for c in calls]], sort_keys=True, ensure_ascii=False
     )
 
 
@@ -168,7 +206,8 @@ class LLMActingAgent(ActingAgent):
     async def run(self, inp: ActInput) -> ActOutput:
         llm = self.ctx.require_llm()
         convo = self.messages(inp)
-        for attempt in range(self.options.max_repairs + 1):
+        repairs, checked = 0, False
+        while repairs <= self.options.max_repairs:
             try:
                 decision = await llm.structured(
                     convo,
@@ -180,13 +219,24 @@ class LLMActingAgent(ActingAgent):
                 self.ctx.log.warning("acting agent gave up, unparsable output: %s", exc)
                 return ActOutput(give_up=True)
             if decision.decision == "finish":
+                pending = None if checked else unsubmitted(inp.history, inp.observation.url)
+                if pending is not None:
+                    # Asked once per turn: a second finish is accepted.
+                    checked = True
+                    convo = [
+                        *convo,
+                        Message.assistant(decision.model_dump_json()),
+                        Message.user(unsubmitted_note(pending)),
+                    ]
+                    continue
                 return ActOutput(finish=True, final_answer=decision.answer)
             if decision.decision == "give_up":
                 return ActOutput(give_up=True, final_answer=decision.answer)
             try:
                 return ActOutput(subskill=self.build(decision, inp))
             except InvalidProposal as exc:
-                self.ctx.log.info("invalid proposal (attempt %d): %s", attempt, exc)
+                self.ctx.log.info("invalid proposal (attempt %d): %s", repairs, exc)
+                repairs += 1
                 problems = "\n".join(f"- {p}" for p in exc.problems)
                 convo = [
                     *convo,
