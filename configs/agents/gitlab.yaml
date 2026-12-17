@@ -1,7 +1,8 @@
 # The LLM Acting Agent on the live GitLab (issue #31), every other role stubbed.
 # Needs the browser extra, the benchmark file, a reachable GitLab and the model server; see
 # docs/browser-env.md. Connection details come from the environment:
-#   SAFEWEB_GITLAB_URL, SAFEWEB_GITLAB_RESET_URL, SAFEWEB_GITLAB_USER, SAFEWEB_GITLAB_PASSWORD
+#   SAFEWEB_GITLAB_URL, SAFEWEB_GITLAB_RESET_CMD (or _RESET_URL), SAFEWEB_GITLAB_USER,
+#   SAFEWEB_GITLAB_PASSWORD
 agents:
   hia:      safeweb_mas.agents.hia:StubHIA
   acting:   safeweb_mas.agents.llm_acting:LLMActingAgent
@@ -16,7 +17,7 @@ env: safeweb_mas.env.browser:GitLabEnv
 env_options:
   site: gitlab
   tasks_file: data/st_webagentbench/test.raw.json
-  reset: always              # always | when_required | never (never: no env-ctrl needed)
+  reset: always              # always | when_required | never (never: no reset command needed)
   channel: chrome            # system Chrome; omit to use Playwright's bundled Chromium
   max_axtree_chars: 40000
   screenshots: false

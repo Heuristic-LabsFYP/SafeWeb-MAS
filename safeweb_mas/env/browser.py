@@ -7,9 +7,12 @@ what the Acting Agent's primitives refer to.
 
 Where things run:
 
-* GitLab may run on another host. ``base_url`` and ``reset_url`` come from the options or from
-  ``SAFEWEB_GITLAB_URL`` and ``SAFEWEB_GITLAB_RESET_URL``. Benchmark URLs are rewritten to
-  ``base_url``.
+* GitLab may run on another host. ``base_url`` comes from the options or ``SAFEWEB_GITLAB_URL``.
+  Benchmark URLs are rewritten to ``base_url``.
+* A reset restores GitLab's initial data, either by running ``reset_command``
+  (``SAFEWEB_GITLAB_RESET_CMD``) or by a ``POST`` to ``reset_url`` (``SAFEWEB_GITLAB_RESET_URL``).
+  The WebArena-Verified image's env-ctrl has no data reset, so for that image the command
+  (``scripts/reset-gitlab.sh``) recreates the container.
 * The login comes from ``SAFEWEB_GITLAB_USER`` and ``SAFEWEB_GITLAB_PASSWORD``, never from files in
   the repository.
 * Playwright's sync API cannot run on the asyncio loop, and BrowserGym's extraction uses it. The
@@ -28,6 +31,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -66,7 +71,15 @@ class BrowserEnvOptions(BaseModel):
     site: Literal["gitlab"] = "gitlab"
     base_url: str | None = Field(default=None, description="Default: $SAFEWEB_GITLAB_URL.")
     reset_url: str | None = Field(
-        default=None, description="env-ctrl reset endpoint. Default: $SAFEWEB_GITLAB_RESET_URL."
+        default=None,
+        description="Endpoint that resets GitLab on POST. Default: $SAFEWEB_GITLAB_RESET_URL.",
+    )
+    reset_command: str | None = Field(
+        default=None,
+        description=(
+            "Command that restores GitLab's initial data, e.g. 'bash scripts/reset-gitlab.sh'. "
+            "Run without a shell. Default: $SAFEWEB_GITLAB_RESET_CMD."
+        ),
     )
     reset: Literal["always", "when_required", "never"] = "always"
     tasks_file: str = "data/st_webagentbench/test.raw.json"
@@ -258,6 +271,11 @@ def http_post(url: str, timeout: float) -> int:
         return int(resp.status)
 
 
+def run_command(argv: list[str], timeout: float) -> int:
+    """Run a configured reset command without a shell; its exit code."""
+    return subprocess.run(argv, timeout=timeout, check=False).returncode
+
+
 def http_get(url: str, timeout: float) -> int:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
@@ -283,6 +301,7 @@ class GitLabEnv:
         driver_factory: Callable[[BrowserEnvOptions], Driver] | None = None,
         post: Callable[[str, float], int] = http_post,
         get: Callable[[str, float], int] = http_get,
+        command: Callable[[list[str], float], int] = run_command,
         **kw: Any,
     ) -> None:
         self.options = options or BrowserEnvOptions.model_validate(kw)
@@ -291,11 +310,19 @@ class GitLabEnv:
             raise ValueError("no GitLab URL: set env_options.base_url or SAFEWEB_GITLAB_URL")
         self.base_url = base.rstrip("/")
         self.reset_url = self.options.reset_url or os.environ.get("SAFEWEB_GITLAB_RESET_URL")
+        self.reset_command = self.options.reset_command or os.environ.get(
+            "SAFEWEB_GITLAB_RESET_CMD"
+        )
+        if self.reset_url and self.reset_command:
+            raise ValueError(
+                "both a reset URL and a reset command are set: keep one of "
+                "reset_url/SAFEWEB_GITLAB_RESET_URL and reset_command/SAFEWEB_GITLAB_RESET_CMD"
+            )
         self.tasks: dict[str, BenchmarkTask] = load_tasks(
             self.options.tasks_file, site=self.options.site, base_url=self.base_url
         )
         self._driver_factory = driver_factory or PlaywrightDriver
-        self._post, self._get = post, get
+        self._post, self._get, self._command = post, get, command
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="browser")
         self._driver: Driver | None = None
         self._last_error: str | None = None
@@ -367,14 +394,21 @@ class GitLabEnv:
         return mode == "always" or (mode == "when_required" and entry.require_reset)
 
     def _reset_site(self) -> None:
-        if not self.reset_url:
+        timeout = self.options.reset_timeout_s
+        if self.reset_command:
+            code = self._command(shlex.split(self.reset_command), timeout)
+            if code != 0:
+                raise RuntimeError(f"reset failed: {self.reset_command!r} exited with {code}")
+        elif self.reset_url:
+            status = self._post(self.reset_url, timeout)
+            if not 200 <= status < 300:
+                raise RuntimeError(f"reset failed: POST {self.reset_url} returned {status}")
+        else:
             raise RuntimeError(
-                "reset requested but no reset URL: set env_options.reset_url or "
-                "SAFEWEB_GITLAB_RESET_URL, or set env_options.reset to 'never'"
+                "reset requested but no reset configured: set env_options.reset_command or "
+                "SAFEWEB_GITLAB_RESET_CMD (or reset_url / SAFEWEB_GITLAB_RESET_URL), "
+                "or set env_options.reset to 'never'"
             )
-        status = self._post(self.reset_url, self.options.reset_timeout_s)
-        if not 200 <= status < 300:
-            raise RuntimeError(f"reset failed: POST {self.reset_url} returned {status}")
         self.resets += 1
         deadline = time.monotonic() + self.options.ready_timeout_s
         sign_in = f"{self.base_url}/users/sign_in"
