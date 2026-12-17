@@ -160,10 +160,10 @@ def test_unparsable_output_gives_up():
         ([("type", {"bid": "a12", "text": "x", "press_enter": "yes"})], "expected boolean"),
         ([("scroll", {"direction": "left"})], "not one of"),
         ([("goto", {"url": "http://evil.test/"})], "not on an allowed site"),
-        ([("click", {"bid": "13"}), ("go_back", {})], "make it last"),
+        ([("click", {"bid": "13"}), ("go_back", {})], "no call may follow it"),
         (
             [("type", {"bid": "a12", "text": "x", "press_enter": True}), ("go_back", {})],
-            "make it last",
+            "no call may follow it",
         ),
         ([("scroll", {"direction": "down"})] * 6, "at most 5"),
     ],
@@ -182,6 +182,26 @@ def test_invalid_proposals_exhausted_gives_up():
 def test_numeric_bid_accepted():
     sub = go(agent(act(("click", {"bid": 13})))[0]).subskill
     assert sub.calls[0].args == {"bid": "13"}
+
+
+@pytest.mark.parametrize("bid", ["[13]", " 13 ", "[ 13 ]"])
+def test_bid_copied_with_brackets_is_accepted(bid):
+    """The tree prints ids as ``[13]``; a model that copies the brackets means element 13."""
+    sub = go(agent(act(("click", {"bid": bid})))[0]).subskill
+    assert sub.calls[0].args == {"bid": "13"}
+
+
+def test_bid_brackets_do_not_hide_a_missing_element():
+    a, client = agent(act(("click", {"bid": "[99]"})), SAVE)
+    assert go(a).subskill.primitive_names == ("type", "click")
+    assert "no element [99]" in client.wire.requests[1]["messages"][-1]["content"]
+
+
+def test_page_changing_error_says_what_to_send():
+    a, client = agent(act(("click", {"bid": "13"}), ("go_back", {})), SAVE)
+    go(a)
+    msg = client.wire.requests[1]["messages"][-1]["content"]
+    assert "Propose only calls 0-0 now" in msg
 
 
 def test_server_failure_is_not_hidden():
