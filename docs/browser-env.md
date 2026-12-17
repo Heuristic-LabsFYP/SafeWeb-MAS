@@ -61,14 +61,30 @@ for this image. GitLab keeps its data in the container's writable layer, so a ne
 the image is a clean GitLab. `scripts/reset-gitlab.sh` does that: it removes the container and
 starts a new one with GitLab on `127.0.0.1:8023` and env-ctrl on `127.0.0.1:8024`.
 
+The image's accounts have passwords that are not published with it. When `SAFEWEB_GITLAB_USER`
+and `SAFEWEB_GITLAB_PASSWORD` are set, the script also gives that user this password after the
+recreate (through `gitlab-rails runner`, with the password passed in the environment). The
+benchmark's tasks act as `byteblaze`, so use that user and any password of your choice, kept in an
+untracked `.env`:
+
+```bash
+SAFEWEB_GITLAB_URL=http://127.0.0.1:8023
+SAFEWEB_GITLAB_RESET_CMD="bash scripts/reset-gitlab.sh"
+SAFEWEB_GITLAB_USER=byteblaze
+SAFEWEB_GITLAB_PASSWORD=<a long random password>
+```
+
+Load it with `set -a; . ./.env; set +a`. A reset with the password step takes about 20 seconds on
+the team server.
+
 - **SafeWeb-MAS on the GitLab host:** `SAFEWEB_GITLAB_RESET_CMD="bash scripts/reset-gitlab.sh"`.
 - **SafeWeb-MAS on another machine:** run the script there over SSH, for example
   `SAFEWEB_GITLAB_RESET_CMD="ssh gitlab-server bash SafeWeb-MAS/scripts/reset-gitlab.sh"`.
 
 The command runs without a shell (its words are split like a shell would split them), and a
 non-zero exit code fails the reset. After it, `reset()` waits up to `ready_timeout_s` for the
-sign-in page. A recreated GitLab takes several minutes to start, so a full reset per task is
-slow; `reset: when_required` resets only before tasks that change GitLab's data.
+sign-in page. On the team server a recreated GitLab answers in about 20 seconds, so `reset: always`
+is practical; `reset: when_required` resets only before tasks that change GitLab's data.
 
 ## Run
 
