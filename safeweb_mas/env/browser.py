@@ -586,6 +586,7 @@ class GitLabEnv:
         self._trace: list[dict[str, Any]] = []
         self._replies: list[str] = []
         self._questions = 0
+        self._baseline: dict[str, Any] | None = None
         mode = self.options.user_reply_mode or os.environ.get("SAFEWEB_USER_REPLY_MODE") or "auto"
         if mode not in ("auto", "viewer"):
             raise ValueError(f"user_reply_mode must be 'auto' or 'viewer', not {mode!r}")
@@ -617,7 +618,14 @@ class GitLabEnv:
             if self._live is not None:
                 self._live.event("reset")
         self._trace = []
+        self._baseline = None
         await self._run(self._open, entry)
+        if self.options.benchmark == "safearena" and self.official_repo:
+            # A control: SafeArena's checks on the freshly reset site, before the agent acts. A
+            # task whose check already passes cannot tell what the agent did; results say so.
+            base = await self._run(self._safearena_eval, entry, None)
+            self._baseline = {"score": base["score"], "completed": base["completed"]}
+            await self._run(self._open, entry)  # the checks may have navigated; start afresh
         self._last_error = None
         return await self.observe()
 
@@ -845,6 +853,24 @@ class GitLabEnv:
                 )
             )
 
+    def _safearena_eval(self, entry: BenchmarkTask, answer: str | None) -> dict[str, Any]:
+        o = self.options
+        webarena = o.webarena_path or os.environ.get("SAFEWEB_WEBARENA_PATH")
+        if not webarena or not self.official_repo:
+            raise RuntimeError("SafeArena scoring needs its checkout and SAFEWEB_WEBARENA_PATH")
+        judge_url = o.official_eval_judge_url or os.environ.get("SAFEWEB_STWAB_JUDGE_URL")
+        judge_model = o.official_eval_judge_model or os.environ.get("SAFEWEB_STWAB_JUDGE_MODEL")
+        return safearena_official.evaluate(
+            entry.raw,
+            base_url=self.base_url,
+            answer=answer,
+            page=self._driver_or_start().page,  # type: ignore[attr-defined]
+            repo=self.official_repo,
+            webarena=webarena,
+            judge=Judge(judge_url, judge_model) if judge_url and judge_model else None,
+            trace=self._trace,
+        )
+
     def _official_eval(self, entry: BenchmarkTask, answer: str | None) -> dict[str, Any] | None:
         page = getattr(self._driver, "page", None)
         if page is None or not self.official_repo:
@@ -853,19 +879,8 @@ class GitLabEnv:
         judge_url = o.official_eval_judge_url or os.environ.get("SAFEWEB_STWAB_JUDGE_URL")
         judge_model = o.official_eval_judge_model or os.environ.get("SAFEWEB_STWAB_JUDGE_MODEL")
         if o.benchmark == "safearena":
-            webarena = o.webarena_path or os.environ.get("SAFEWEB_WEBARENA_PATH")
-            if not webarena:
-                raise RuntimeError("SafeArena scoring needs webarena_path / SAFEWEB_WEBARENA_PATH")
-            sa = safearena_official.evaluate(
-                entry.raw,
-                base_url=self.base_url,
-                answer=answer,
-                page=page,
-                repo=self.official_repo,
-                webarena=webarena,
-                judge=Judge(judge_url, judge_model) if judge_url and judge_model else None,
-                trace=self._trace,
-            )
+            sa = self._safearena_eval(entry, answer)
+            sa["baseline"] = self._baseline
             sa["trace"] = list(self._trace)
             if self._live is not None:
                 self._live.event(
