@@ -76,6 +76,7 @@ class FakeDriver:
         self.tree = TREE
         self.fail_on: str | None = None
         self.login_works = True
+        self.is_crashed = False
         FakeDriver.instances.append(self)
 
     def _do(self, *entry):
@@ -123,7 +124,17 @@ class FakeDriver:
         return "Projects"
 
     def axtree(self):
+        if self.is_crashed:
+            raise RuntimeError("Frame.evaluate: Target crashed")
         return self.tree
+
+    def crashed(self):
+        return self.is_crashed
+
+    def recover(self):
+        self._do("recover")
+        self.is_crashed = False
+        return self.current
 
     def screenshot(self):
         return b"\x89PNG fake"
@@ -438,6 +449,29 @@ def test_a_failing_action_is_reported_and_stops_the_sub_skill(tasks_file, monkey
     driver.fail_on = None
     ok = run(env.execute(verified(call("scroll", direction="up"))))
     assert ok.ok and ok.post_observation.last_action_error is None
+
+
+def test_a_crashed_tab_is_reopened_and_reported_instead_of_ending_the_task(tasks_file, monkeypatch):
+    env, _, driver = started(tasks_file, monkeypatch)
+    driver.fail_on = "click"
+    driver.is_crashed = True
+    result = run(env.execute(verified(call("click", bid="45"))))
+    assert not result.ok and ("recover",) in driver.log
+    note = result.post_observation.last_action_error
+    assert note.startswith("RuntimeError: Timeout") and "tab crashed and was reopened at" in note
+    driver.fail_on = None
+    driver.is_crashed = True  # a crash found only when observing, after an action that worked
+    ok = run(env.execute(verified(call("scroll", direction="up"))))
+    assert ok.ok and "tab crashed" in ok.post_observation.last_action_error
+
+
+def test_an_observation_error_without_a_crash_is_raised(tasks_file, monkeypatch):
+    env, _, driver = started(tasks_file, monkeypatch)
+    driver.tree = None
+    monkeypatch.setattr(driver, "axtree", lambda: (_ for _ in ()).throw(ValueError("bad page")))
+    with pytest.raises(ValueError, match="bad page"):
+        run(env.observe())
+    assert ("recover",) not in driver.log
 
 
 def test_close_shuts_the_browser(tasks_file, monkeypatch):

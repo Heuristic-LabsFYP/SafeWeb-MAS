@@ -45,6 +45,10 @@ Rules:
 7. To reuse a skill listed for the current page, set "skill" to its name and "skill_args" to its
    inputs, leave "calls" empty, and still give a "summary". The skill runs as the primitive calls
    it stands for, and the verifier checks them like any other proposal.
+8. Information the task needs is often on another page. Before you give up, or answer that
+   something does not exist, look for it: use the application's navigation, menus, search and
+   filters, and the pages of the project, user or item concerned. Give up only when you have
+   looked and it is not there, or when the task cannot be done without breaking a rule.
 
 Primitives:
 {primitives}"""
