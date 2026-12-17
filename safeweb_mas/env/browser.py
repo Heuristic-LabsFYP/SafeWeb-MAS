@@ -184,8 +184,31 @@ class PlaywrightDriver:
         self._settle()
 
     def click_bid(self, bid: str) -> None:
-        self._bid(bid).click()
+        loc = self._bid(bid)
+        target = loc
+        label = self._toggle_label(loc)
+        if label is not None:
+            try:
+                loc.click(trial=True, timeout=1_500)
+            except Exception:
+                target = label  # the input is covered by its styled label
+        target.click()
         self._settle()
+
+    def _toggle_label(self, loc: Any) -> Any:
+        """The label of a radio button or checkbox, or None.
+
+        Many sites hide the real input behind a styled label, so the input never receives the
+        click; a person clicks the label, which selects the input the same way."""
+        try:
+            handle = loc.evaluate_handle(
+                "e => (e instanceof HTMLInputElement && ['radio', 'checkbox'].includes(e.type)"
+                " && e.labels && e.labels.length) ? e.labels[0] : null",
+                timeout=self.options.action_timeout_ms,
+            )
+        except Exception:
+            return None
+        return handle.as_element()
 
     def fill_bid(self, bid: str, text: str) -> None:
         self._bid(bid).fill(text)

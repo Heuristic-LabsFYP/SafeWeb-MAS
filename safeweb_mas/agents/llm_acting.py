@@ -59,6 +59,14 @@ class PlannedCall(BaseModel):
     args: dict[str, JsonValue] = Field(default_factory=dict)
 
 
+def first_sentence(text: str, limit: int = 200) -> str:
+    """The first sentence of ``text``, at most ``limit`` characters; empty if there is none."""
+    text = " ".join(text.split())
+    m = re.search(r"(?<=[.!?])\s", text)
+    sentence = text[: m.start()] if m else text
+    return sentence if len(sentence) <= limit else sentence[: limit - 1].rstrip() + "…"
+
+
 class ActDecision(BaseModel):
     """What the model must reply with. ``thought`` comes first so that it precedes the decision."""
 
@@ -75,7 +83,10 @@ class ActDecision(BaseModel):
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         if self.decision == "act":
-            if not self.summary.strip() or bool(self.calls) == (self.skill is not None):
+            if not self.summary.strip():
+                # Models often leave the summary out; their own reasoning says the same thing.
+                self.summary = first_sentence(self.thought)
+            if not self.summary or bool(self.calls) == (self.skill is not None):
                 raise ValueError('"act" needs a summary and either calls or a skill, not both')
         elif self.calls or self.skill is not None:
             raise ValueError(f'"{self.decision}" must not carry calls or a skill')

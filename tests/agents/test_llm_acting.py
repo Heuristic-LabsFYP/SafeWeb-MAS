@@ -135,6 +135,34 @@ def test_inconsistent_decision_rejected(bad):
         ActDecision.model_validate(bad)
 
 
+def test_missing_summary_is_taken_from_the_thought():
+    d = ActDecision.model_validate(
+        {
+            "thought": "Open the 'New issue' form first. Then fill in the title.",
+            "decision": "act",
+            "calls": [{"primitive": "click", "args": {"bid": "13"}}],
+        }
+    )
+    assert d.summary == "Open the 'New issue' form first."
+    long = ActDecision.model_validate(
+        {
+            "thought": "x" * 500,
+            "decision": "act",
+            "summary": " ",
+            "calls": [{"primitive": "go_back"}],
+        }
+    )
+    assert len(long.summary) == 200 and long.summary.endswith("…")
+
+
+def test_reply_without_summary_is_executed_not_given_up():
+    no_summary = {k: v for k, v in SAVE.items() if k != "summary"} | {"thought": "Save it."}
+    a, client = agent(no_summary)
+    out = go(a)
+    assert out.subskill is not None and out.subskill.summary == "Save it."
+    assert len(client.wire.requests) == 1
+
+
 # -- parsing and error handling -----------------------------------------------------------------
 
 
