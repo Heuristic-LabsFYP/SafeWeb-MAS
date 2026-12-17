@@ -273,6 +273,31 @@
           ],
           "default": null
         },
+        "scroll": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScrollPosition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which part of the page is on screen, if known."
+        },
+        "signed_in_as": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The account the browser is signed in with, if any.",
+          "title": "Signed In As"
+        },
         "title": {
           "default": "",
           "title": "Title",
@@ -549,6 +574,35 @@
         "rationale"
       ],
       "title": "SafetyRuling",
+      "type": "object"
+    },
+    "ScrollPosition": {
+      "additionalProperties": false,
+      "description": "The part of a page on screen, in CSS pixels from the top of the page.",
+      "properties": {
+        "height": {
+          "description": "Height of the screen.",
+          "minimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "page_height": {
+          "minimum": 0,
+          "title": "Page Height",
+          "type": "integer"
+        },
+        "top": {
+          "minimum": 0,
+          "title": "Top",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "top",
+        "height",
+        "page_height"
+      ],
+      "title": "ScrollPosition",
       "type": "object"
     },
     "Severity": {

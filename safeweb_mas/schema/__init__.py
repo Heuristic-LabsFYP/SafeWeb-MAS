@@ -29,7 +29,7 @@ from .enums import (
     Tier,
     Verdict,
 )
-from .env import Observation
+from .env import Observation, ScrollPosition
 from .policy import BenchmarkRef, PolicyExample, PolicyRule, PolicySet, PolicyTrigger
 from .safety import (
     ActionSequenceEvidence,
@@ -90,6 +90,7 @@ __all__ = [
     "JsonSchema",
     "MatchTier",
     "Observation",
+    "ScrollPosition",
     "OutputRef",
     "Policy",
     "PolicyCategory",
