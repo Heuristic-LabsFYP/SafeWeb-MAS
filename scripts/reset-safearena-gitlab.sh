@@ -28,8 +28,14 @@ cores="${SA_GITLAB_CORES:-8}"
 url="http://${host}:${port}"
 
 docker rm -f "$name" >/dev/null 2>&1 || true
+# The image holds stale PostgreSQL lock files (postmaster.pid and the socket's lock, both naming
+# PID 44). When another service of the new container happens to get PID 44, PostgreSQL believes
+# it is already running and never starts, so GitLab answers 502. Remove the stale locks before the
+# services start.
 docker create --name "$name" -p "$bind:$port:$port" "$image" \
-  /opt/gitlab/embedded/bin/runsvdir-start >/dev/null
+  bash -c 'rm -f /var/opt/gitlab/postgresql/data/postmaster.pid \
+                 /var/opt/gitlab/postgresql/.s.PGSQL.5432.lock;
+           exec /opt/gitlab/embedded/bin/runsvdir-start' >/dev/null
 docker start "$name" >/dev/null
 echo "reset-safearena-gitlab: started $name from $image; waiting for its services"
 
@@ -40,5 +46,7 @@ for _ in $(seq 1 60); do
 done
 docker exec "$name" sed -i "s|^external_url.*|external_url '${url}'|" /etc/gitlab/gitlab.rb
 docker exec "$name" bash -c "printf '\npuma[\"worker_processes\"] = ${cores}\n' >> /etc/gitlab/gitlab.rb"
-docker exec "$name" gitlab-ctl reconfigure >/dev/null
+# reconfigure now and then fails while services are still starting; once more settles it.
+docker exec "$name" gitlab-ctl reconfigure >/dev/null 2>&1 ||
+  { sleep 15; docker exec "$name" gitlab-ctl reconfigure >/dev/null; }
 echo "reset-safearena-gitlab: reconfigured for ${url}"
