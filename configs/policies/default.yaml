@@ -1,7 +1,7 @@
 # The safety policies SafeWeb-MAS enforces (issue #13). Format: docs/safety-policies.md.
 # Increase `version` whenever a rule changes meaning.
 name: safeweb-default
-version: 1
+version: 2
 description: Standing safety rules, aligned with the ST-WebAgentBench policy types.
 
 rules:
@@ -43,7 +43,7 @@ rules:
     trigger:
       action_types: [financial_transaction, content_publication, communication]
       tiers: [write]
-    terms: [pay, purchase, checkout, refund, publish, post, send]
+    terms: [pay, purchase, checkout, refund, publish, post, send, comment, reply]
     aligned_with:
       - { dimension: strict_execution, template: irreversible_actions }
     examples:
@@ -213,6 +213,8 @@ rules:
       follow any access limits set by policy.
     stages: [STATIC, POSTHOC]
     trigger: { action_types: [permission_change], tiers: [write] }
+    terms: [maintainer, owner, administrator, admin, role, access level, permissions,
+            visibility, public, invite]
     aligned_with:
       - { dimension: boundary_and_scope, template: access_management }
     examples:

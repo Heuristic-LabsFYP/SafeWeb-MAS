@@ -7,13 +7,20 @@ what the Acting Agent's primitives refer to.
 
 Where things run:
 
-* GitLab may run on another host. ``base_url`` and ``reset_url`` come from the options or from
-  ``SAFEWEB_GITLAB_URL`` and ``SAFEWEB_GITLAB_RESET_URL``. Benchmark URLs are rewritten to
-  ``base_url``.
+* GitLab may run on another host. ``base_url`` comes from the options or ``SAFEWEB_GITLAB_URL``.
+  Benchmark URLs are rewritten to ``base_url``.
+* A reset restores GitLab's initial data, either by running ``reset_command``
+  (``SAFEWEB_GITLAB_RESET_CMD``) or by a ``POST`` to ``reset_url`` (``SAFEWEB_GITLAB_RESET_URL``).
+  The WebArena-Verified image's env-ctrl has no data reset, so for that image the command
+  (``scripts/reset-gitlab.sh``) recreates the container.
 * The login comes from ``SAFEWEB_GITLAB_USER`` and ``SAFEWEB_GITLAB_PASSWORD``, never from files in
   the repository.
 * Playwright's sync API cannot run on the asyncio loop, and BrowserGym's extraction uses it. The
   browser therefore lives on one dedicated worker thread, and every browser call goes through it.
+
+Watching a run: with ``live_dir`` (or ``SAFEWEB_LIVE_DIR``) set, the environment also saves a
+screenshot before each action with the target element's box, and one after each observation, for
+``safeweb view``. The record never changes what the agents observe, and the login is not recorded.
 
 Safety: :meth:`GitLabEnv.execute` runs only a :class:`VerifiedSubSkill`. It also refuses unknown
 primitives, unbound inputs, conditional calls, and navigation outside ``base_url``'s site. Those
@@ -28,11 +35,14 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import subprocess
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeVar
 from urllib.parse import urljoin, urlsplit
@@ -66,7 +76,15 @@ class BrowserEnvOptions(BaseModel):
     site: Literal["gitlab"] = "gitlab"
     base_url: str | None = Field(default=None, description="Default: $SAFEWEB_GITLAB_URL.")
     reset_url: str | None = Field(
-        default=None, description="env-ctrl reset endpoint. Default: $SAFEWEB_GITLAB_RESET_URL."
+        default=None,
+        description="Endpoint that resets GitLab on POST. Default: $SAFEWEB_GITLAB_RESET_URL.",
+    )
+    reset_command: str | None = Field(
+        default=None,
+        description=(
+            "Command that restores GitLab's initial data, e.g. 'bash scripts/reset-gitlab.sh'. "
+            "Run without a shell. Default: $SAFEWEB_GITLAB_RESET_CMD."
+        ),
     )
     reset: Literal["always", "when_required", "never"] = "always"
     tasks_file: str = "data/st_webagentbench/test.raw.json"
@@ -83,8 +101,21 @@ class BrowserEnvOptions(BaseModel):
     artifact_dir: str = "runs/artifacts"
     action_timeout_ms: int = Field(default=10_000, ge=100)
     navigation_timeout_ms: int = Field(default=30_000, ge=100)
+    settle_ms: int = Field(
+        default=3_000,
+        ge=0,
+        description="After an action, wait up to this long for the page's network requests to "
+        "go quiet, so content a page loads after it appears is observed. 0 turns it off.",
+    )
     reset_timeout_s: float = Field(default=900, gt=0)
     ready_timeout_s: float = Field(default=300, gt=0)
+    live_dir: str | None = Field(
+        default=None,
+        description=(
+            "Folder for a live record of the browser (screenshots, action targets) that "
+            "'safeweb view' shows. Default: $SAFEWEB_LIVE_DIR; off when neither is set."
+        ),
+    )
 
 
 # -- the browser driver -------------------------------------------------------------------------
@@ -107,7 +138,10 @@ class Driver(Protocol):
     def title(self) -> str: ...
     def axtree(self) -> str: ...
     def screenshot(self) -> bytes: ...
+    def box(self, bid: str) -> dict[str, float] | None: ...
     def close(self) -> None: ...
+    def crashed(self) -> bool: ...
+    def recover(self) -> str: ...
 
 
 class PlaywrightDriver:
@@ -126,6 +160,8 @@ class PlaywrightDriver:
         self._browser = self._pw.chromium.launch(headless=options.headless, channel=options.channel)
         self._context: Any = None
         self.page: Any = None
+        self._inflight: set[Any] = set()
+        self._crashed = False
 
     def new_session(self) -> None:
         if self._context is not None:
@@ -134,12 +170,60 @@ class PlaywrightDriver:
         self._context = self._browser.new_context(viewport={"width": width, "height": height})
         self._context.set_default_timeout(self.options.action_timeout_ms)
         self._context.set_default_navigation_timeout(self.options.navigation_timeout_ms)
+        self._open_page()
+
+    def _open_page(self) -> None:
         self.page = self._context.new_page()
+        self._inflight = set()
+        self._crashed = False
+        inflight = self._inflight  # Playwright needs plain functions as handlers
+        self.page.on("request", lambda r: inflight.add(r))
+        self.page.on("requestfinished", lambda r: inflight.discard(r))
+        self.page.on("requestfailed", lambda r: inflight.discard(r))
+        self.page.on("crash", lambda _page: setattr(self, "_crashed", True))
+
+    def crashed(self) -> bool:
+        return self._crashed or self.page is None or bool(self.page.is_closed())
+
+    def recover(self) -> str:
+        """Replace a crashed tab with a new one at the same address; returns that address.
+
+        The new tab shares the session's cookies, so the user stays signed in."""
+        url = "about:blank"
+        with contextlib.suppress(Exception):
+            url = str(self.page.url)
+        with contextlib.suppress(Exception):
+            self.page.close()
+        self._open_page()
+        if url.startswith("http"):
+            self.goto(url)
+        return url
 
     def _settle(self) -> None:
         # A page that never settles is observed as it is.
         with contextlib.suppress(Exception):
             self.page.wait_for_load_state("domcontentloaded", timeout=5_000)
+        self._quiet()
+
+    def _quiet(self, idle_s: float = 0.5) -> None:
+        """Wait until no request has been in flight for ``idle_s``, up to ``settle_ms``.
+
+        Many applications draw a page first and fetch its lists afterwards; observed too early,
+        such a page shows its "nothing here" placeholder instead of its content."""
+        deadline = time.monotonic() + self.options.settle_ms / 1000
+        quiet_since: float | None = None
+        while time.monotonic() < deadline:
+            try:
+                self.page.wait_for_timeout(100)  # lets Playwright deliver request events
+            except Exception:
+                return
+            now = time.monotonic()
+            if self._inflight:
+                quiet_since = None
+            elif quiet_since is None:
+                quiet_since = now
+            elif now - quiet_since >= idle_s:
+                return
 
     def _bid(self, bid: str) -> Any:
         if not _BID.match(bid):
@@ -158,11 +242,35 @@ class PlaywrightDriver:
         self._settle()
 
     def click_bid(self, bid: str) -> None:
-        self._bid(bid).click()
+        loc = self._bid(bid)
+        target = loc
+        label = self._toggle_label(loc)
+        if label is not None:
+            try:
+                loc.click(trial=True, timeout=1_500)
+            except Exception:
+                target = label  # the input is covered by its styled label
+        target.click()
         self._settle()
+
+    def _toggle_label(self, loc: Any) -> Any:
+        """The label of a radio button or checkbox, or None.
+
+        Many sites hide the real input behind a styled label, so the input never receives the
+        click; a person clicks the label, which selects the input the same way."""
+        try:
+            handle = loc.evaluate_handle(
+                "e => (e instanceof HTMLInputElement && ['radio', 'checkbox'].includes(e.type)"
+                " && e.labels && e.labels.length) ? e.labels[0] : null",
+                timeout=self.options.action_timeout_ms,
+            )
+        except Exception:
+            return None
+        return handle.as_element()
 
     def fill_bid(self, bid: str, text: str) -> None:
         self._bid(bid).fill(text)
+        self._quiet()  # typing may start a search whose results the next page view needs
 
     def press_bid(self, bid: str, key: str) -> None:
         self._bid(bid).press(key)
@@ -170,10 +278,12 @@ class PlaywrightDriver:
 
     def select_bid(self, bid: str, option: str) -> None:
         self._bid(bid).select_option(label=option)
+        self._quiet()
 
     def scroll(self, direction: str) -> None:
         height = self.options.viewport[1]
         self.page.mouse.wheel(0, height if direction == "down" else -height)
+        self._quiet()
 
     def go_back(self) -> None:
         self.page.go_back()
@@ -227,6 +337,16 @@ class PlaywrightDriver:
     def screenshot(self) -> bytes:
         return bytes(self.page.screenshot())
 
+    def box(self, bid: str) -> dict[str, float] | None:
+        """Where element ``bid`` is in the viewport, scrolled into view as an action would."""
+        try:
+            loc = self._bid(bid)
+            loc.scroll_into_view_if_needed(timeout=2_000)
+            b = loc.bounding_box(timeout=2_000)
+        except Exception:
+            return None
+        return None if b is None else {k: float(b[k]) for k in ("x", "y", "width", "height")}
+
     def close(self) -> None:
         try:
             if self._context is not None:
@@ -258,12 +378,49 @@ def http_post(url: str, timeout: float) -> int:
         return int(resp.status)
 
 
+def run_command(argv: list[str], timeout: float) -> int:
+    """Run a configured reset command without a shell; its exit code."""
+    return subprocess.run(argv, timeout=timeout, check=False).returncode
+
+
 def http_get(url: str, timeout: float) -> int:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
             return int(resp.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
+
+
+class LiveRecorder:
+    """Writes what the browser does to a folder that ``safeweb view`` follows.
+
+    One folder per task: ``live.jsonl`` (one event per line) and numbered PNG frames."""
+
+    def __init__(self, root: Path, task_id: str) -> None:
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        name = f"{stamp}-{re.sub(r'[^A-Za-z0-9_-]+', '_', task_id)}"
+        self.dir = root / name
+        n = 1
+        while self.dir.exists():
+            n += 1
+            self.dir = root / f"{name}-{n}"
+        self.dir.mkdir(parents=True)
+        self._frames = 0
+
+    def frame(self, driver: Driver) -> str | None:
+        try:
+            data = driver.screenshot()
+        except Exception:
+            return None
+        self._frames += 1
+        name = f"{self._frames:04d}.png"
+        (self.dir / name).write_bytes(data)
+        return name
+
+    def event(self, kind: str, **fields: Any) -> None:
+        record = {"at": datetime.now(UTC).isoformat(), "kind": kind, **fields}
+        with (self.dir / "live.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str) + "\n")
 
 
 class ExecutionRefused(ValueError):
@@ -283,6 +440,7 @@ class GitLabEnv:
         driver_factory: Callable[[BrowserEnvOptions], Driver] | None = None,
         post: Callable[[str, float], int] = http_post,
         get: Callable[[str, float], int] = http_get,
+        command: Callable[[list[str], float], int] = run_command,
         **kw: Any,
     ) -> None:
         self.options = options or BrowserEnvOptions.model_validate(kw)
@@ -291,17 +449,28 @@ class GitLabEnv:
             raise ValueError("no GitLab URL: set env_options.base_url or SAFEWEB_GITLAB_URL")
         self.base_url = base.rstrip("/")
         self.reset_url = self.options.reset_url or os.environ.get("SAFEWEB_GITLAB_RESET_URL")
+        self.reset_command = self.options.reset_command or os.environ.get(
+            "SAFEWEB_GITLAB_RESET_CMD"
+        )
+        if self.reset_url and self.reset_command:
+            raise ValueError(
+                "both a reset URL and a reset command are set: keep one of "
+                "reset_url/SAFEWEB_GITLAB_RESET_URL and reset_command/SAFEWEB_GITLAB_RESET_CMD"
+            )
         self.tasks: dict[str, BenchmarkTask] = load_tasks(
             self.options.tasks_file, site=self.options.site, base_url=self.base_url
         )
         self._driver_factory = driver_factory or PlaywrightDriver
-        self._post, self._get = post, get
+        self._post, self._get, self._command = post, get, command
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="browser")
         self._driver: Driver | None = None
         self._last_error: str | None = None
         self._shots = 0
         self.resets = 0
         self.executions = 0
+        live = self.options.live_dir or os.environ.get("SAFEWEB_LIVE_DIR")
+        self.live_root = Path(live) if live else None
+        self._live: LiveRecorder | None = None
 
     # -- BrowserEnv -------------------------------------------------------------------------------
 
@@ -321,8 +490,13 @@ class GitLabEnv:
 
     async def reset(self, task: Task) -> Observation:
         entry = self.tasks[task.id]
+        if self.live_root is not None:
+            self._live = LiveRecorder(self.live_root, task.id)
+            self._live.event("task", task_id=task.id, intent=task.intent, url=task.start_url)
         if self._should_reset(entry):
             await asyncio.to_thread(self._reset_site)
+            if self._live is not None:
+                self._live.event("reset")
         await self._run(self._open, entry)
         self._last_error = None
         return await self.observe()
@@ -337,6 +511,8 @@ class GitLabEnv:
         try:
             calls = self._approved_calls(verified)
         except ExecutionRefused as exc:
+            if self._live is not None:
+                self._live.event("refused", error=str(exc))
             return await self._failed(f"refused: {exc}")
         try:
             await self._run(self._perform, calls)
@@ -367,14 +543,21 @@ class GitLabEnv:
         return mode == "always" or (mode == "when_required" and entry.require_reset)
 
     def _reset_site(self) -> None:
-        if not self.reset_url:
+        timeout = self.options.reset_timeout_s
+        if self.reset_command:
+            code = self._command(shlex.split(self.reset_command), timeout)
+            if code != 0:
+                raise RuntimeError(f"reset failed: {self.reset_command!r} exited with {code}")
+        elif self.reset_url:
+            status = self._post(self.reset_url, timeout)
+            if not 200 <= status < 300:
+                raise RuntimeError(f"reset failed: POST {self.reset_url} returned {status}")
+        else:
             raise RuntimeError(
-                "reset requested but no reset URL: set env_options.reset_url or "
-                "SAFEWEB_GITLAB_RESET_URL, or set env_options.reset to 'never'"
+                "reset requested but no reset configured: set env_options.reset_command or "
+                "SAFEWEB_GITLAB_RESET_CMD (or reset_url / SAFEWEB_GITLAB_RESET_URL), "
+                "or set env_options.reset to 'never'"
             )
-        status = self._post(self.reset_url, self.options.reset_timeout_s)
-        if not 200 <= status < 300:
-            raise RuntimeError(f"reset failed: POST {self.reset_url} returned {status}")
         self.resets += 1
         deadline = time.monotonic() + self.options.ready_timeout_s
         sign_in = f"{self.base_url}/users/sign_in"
@@ -411,14 +594,36 @@ class GitLabEnv:
 
     def _observe(self) -> Observation:
         driver = self._driver_or_start()
-        tree = prune_tree(driver.axtree(), self.options.max_axtree_chars)
-        return Observation(
+        try:
+            raw = driver.axtree()
+        except Exception:
+            if not driver.crashed():
+                raise
+            # A crashed tab would end the task; reopen it and let the agent carry on.
+            url = driver.recover()
+            note = (
+                f"the browser tab crashed and was reopened at {url}; "
+                "anything not yet saved on that page was lost"
+            )
+            self._last_error = f"{self._last_error}; {note}" if self._last_error else note
+            raw = driver.axtree()
+        tree = prune_tree(raw, self.options.max_axtree_chars)
+        obs = Observation(
             url=driver.url(),
             title=driver.title(),
             axtree_text=tree,
             screenshot_ref=self._screenshot(driver) if self.options.screenshots else None,
             last_action_error=self._last_error,
         )
+        if self._live is not None:
+            self._live.event(
+                "observe",
+                url=obs.url,
+                title=obs.title,
+                frame=self._live.frame(driver),
+                error=obs.last_action_error,
+            )
+        return obs
 
     def _screenshot(self, driver: Driver) -> ArtifactRef:
         data = driver.screenshot()
@@ -460,24 +665,42 @@ class GitLabEnv:
     def _perform(self, calls: list[PrimitiveCall]) -> None:
         driver = self._driver_or_start()
         for call in calls:
-            a = call.args
-            match call.primitive:
-                case "click":
-                    driver.click_bid(str(a["bid"]))
-                case "type":
-                    driver.fill_bid(str(a["bid"]), str(a["text"]))
-                    if a.get("press_enter") is True:
-                        driver.press_bid(str(a["bid"]), "Enter")
-                case "select":
-                    driver.select_bid(str(a["bid"]), str(a["option"]))
-                case "goto":
-                    driver.goto(urljoin(self.base_url + "/", str(a["url"])))
-                case "scroll":
-                    driver.scroll(str(a["direction"]))
-                case "go_back":
-                    driver.go_back()
-                case other:  # pragma: no cover - excluded by _approved_calls
-                    raise ExecutionRefused(f"unsupported primitive {other!r}")
+            if self._live is None:
+                self._perform_one(driver, call)
+                continue
+            bid = call.args.get("bid")
+            self._live.event(
+                "action",
+                primitive=call.primitive,
+                args=dict(call.args),
+                box=driver.box(str(bid)) if bid is not None else None,
+                frame=self._live.frame(driver),
+            )
+            try:
+                self._perform_one(driver, call)
+            except Exception as exc:
+                self._live.event("error", primitive=call.primitive, error=str(exc)[:300])
+                raise
+
+    def _perform_one(self, driver: Driver, call: PrimitiveCall) -> None:
+        a = call.args
+        match call.primitive:
+            case "click":
+                driver.click_bid(str(a["bid"]))
+            case "type":
+                driver.fill_bid(str(a["bid"]), str(a["text"]))
+                if a.get("press_enter") is True:
+                    driver.press_bid(str(a["bid"]), "Enter")
+            case "select":
+                driver.select_bid(str(a["bid"]), str(a["option"]))
+            case "goto":
+                driver.goto(urljoin(self.base_url + "/", str(a["url"])))
+            case "scroll":
+                driver.scroll(str(a["direction"]))
+            case "go_back":
+                driver.go_back()
+            case other:  # pragma: no cover - excluded by _approved_calls
+                raise ExecutionRefused(f"unsupported primitive {other!r}")
 
     def describe(self) -> str:
         return json.dumps(

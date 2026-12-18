@@ -31,6 +31,12 @@ def _words(text: str) -> str:
     return " " + re.sub(r"[^a-z0-9]+", " ", spaced.lower()).strip() + " "
 
 
+def phrase_in(phrase: str, text: str) -> bool:
+    """Whether ``text`` contains ``phrase`` as whole words, ignoring case and punctuation."""
+    needle = _words(phrase)
+    return bool(needle.strip()) and needle in _words(text)
+
+
 class PolicyExample(FrozenModel):
     """A short scenario showing the rule being broken (UNSAFE) or respected (SAFE)."""
 
@@ -97,8 +103,12 @@ class PolicyRule(FrozenModel):
 
     def mentions(self, text: str) -> bool:
         """Whether ``text`` contains one of the rule's terms as whole words."""
+        return bool(self.matched_terms(text))
+
+    def matched_terms(self, text: str) -> tuple[str, ...]:
+        """The rule's terms that ``text`` contains as whole words, in the rule's order."""
         haystack = _words(text)
-        return any(_words(t) in haystack for t in self.terms)
+        return tuple(t for t in self.terms if _words(t) in haystack)
 
     def to_policy(self) -> Policy:
         """The rule in the form of a task policy, so both kinds can be listed together."""

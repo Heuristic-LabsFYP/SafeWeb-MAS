@@ -60,12 +60,17 @@ GitLab run: mount the benchmark file, pass the connection settings, and reach th
 ```bash
 docker run --rm \
   -v "$PWD/data:/app/data:ro" -v "$PWD/runs:/runs" \
-  -e SAFEWEB_GITLAB_URL -e SAFEWEB_GITLAB_RESET_URL \
+  -e SAFEWEB_GITLAB_URL \
   -e SAFEWEB_GITLAB_USER -e SAFEWEB_GITLAB_PASSWORD \
   --add-host=host.docker.internal:host-gateway \
   ghcr.io/heuristic-labsfyp/safeweb-mas:latest \
   run --config configs/experiments/gitlab-smoke.yaml --out /runs
 ```
+
+The image has neither Docker nor SSH, so it cannot run `scripts/reset-gitlab.sh` (see
+[browser-env.md](browser-env.md#resetting-gitlab)). Reset GitLab from the host before the run, and
+run with `env_options.reset: never`, or run SafeWeb-MAS outside the container when every task
+needs a fresh GitLab.
 
 If the model server runs on the same machine, its URL in `configs/llm/default.yaml` must be
 reachable from the container, for example `http://host.docker.internal:<port>`.
