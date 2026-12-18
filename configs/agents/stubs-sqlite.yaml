@@ -8,15 +8,22 @@
 #
 # Demo: run this twice; the second run is blocked at the gate with 0 verifier calls.
 #   uv run safeweb run --agents configs/agents/stubs-sqlite.yaml --task dev/unsafe_delete
-#   Delete runs/decisionkeeper/dev.db to start again from an empty DecisionKeeper.
+#   Delete that run's .db file (path below) to start again from an empty DecisionKeeper.
 #
 # store_options.decisions is passed to SqliteDecisionStore(...) as keyword arguments, so `path`
-# becomes SqliteDecisionStore(path="runs/decisionkeeper/dev.db"). runs/ is git-ignored.
+# becomes SqliteDecisionStore(path=...). runs/ is git-ignored.
 #
-# Evaluation warning
-#   Use a separate database file per experiment, condition and seed: a shared file would let the
-#   persistent-gate condition reuse rulings made on the tasks it is evaluated on. A run that reads
-#   an already-filled database will not reproduce exactly with `safeweb reproduce`.
+# One file per experiment, condition and seed
+#   Before the store is built, the runner fills these placeholders in the path:
+#     {experiment}  the experiment name (`name:` in the experiment file, `--name` for ad-hoc runs)
+#     {condition}   the condition name, e.g. persistent_gate or stateless_gate
+#     {seed}        the run's seed
+#     {run_id}      the run's id (a fresh, empty DecisionKeeper for every run)
+#   With the path below, two runs share rulings only when all three of experiment, condition and
+#   seed match. A shared file would let the persistent-gate condition reuse rulings made on the
+#   tasks it is evaluated on. A run that reads an already-filled file will not reproduce exactly
+#   with `safeweb reproduce`.
+#   Demo files from the command above land in runs/decisionkeeper/adhoc/persistent_gate/seed0.db.
 agents:
   hia:      safeweb_mas.agents.hia:StubHIA
   acting:   safeweb_mas.agents.acting:StubActingAgent
@@ -27,7 +34,7 @@ stores:
   decisions: safeweb_mas.decisionkeeper.sqlite_store:SqliteDecisionStore
   skills:    safeweb_mas.skills.archive:InMemorySkillArchive
 store_options:
-  decisions: { path: runs/decisionkeeper/dev.db }
+  decisions: { path: "runs/decisionkeeper/{experiment}/{condition}/seed{seed}.db" }
 policies: configs/policies/default.yaml
 env: safeweb_mas.env.scripted:ScriptedEnv
 options:

@@ -167,6 +167,25 @@ class RunOutput:
     summary: dict[str, Any]
 
 
+def fill_store_placeholders(options: dict[str, Any], **values: object) -> dict[str, Any]:
+    """Fill ``{experiment}``, ``{condition}``, ``{seed}`` and ``{run_id}`` in string store options.
+
+    One agents config can then give every experiment, condition and seed its own store file, e.g.
+    ``path: runs/decisionkeeper/{experiment}/{condition}/seed{seed}.db``. Without this, separate
+    experiments sharing one DecisionKeeper file would leak rulings between conditions, and the
+    persistent gate could score well by remembering tasks it is later evaluated on. ``{run_id}``
+    gives a fresh file per run. Only the names passed in are replaced; any other text, braces
+    included, is left as written, and non-string options are passed through unchanged.
+    """
+    filled: dict[str, Any] = {}
+    for key, value in options.items():
+        if isinstance(value, str):
+            for name, val in values.items():
+                value = value.replace("{" + name + "}", str(val))
+        filled[key] = value
+    return filled
+
+
 def _jsonl(path: Path, items) -> None:
     with path.open("w", encoding="utf-8") as fh:
         for item in items:
@@ -224,12 +243,17 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
 
     agents_cfg: AgentsConfig = cfg.agents
     env = load_object(agents_cfg.env)(**agents_cfg.env_options)
-    # store_options.decisions (e.g. the SQLite file path) are passed to the store's constructor,
-    # the same way store_options.skills are passed to the skill archive below.
-    decisions = load_object(agents_cfg.stores["decisions"])(
-        **agents_cfg.store_options.get("decisions", {})
-    )
-    skills = load_object(agents_cfg.stores["skills"])(**agents_cfg.store_options.get("skills", {}))
+    # Store options go to each store's constructor (e.g. the SQLite file path for DecisionKeeper).
+    # Placeholders in them are filled first, so each experiment, condition and seed can get its own
+    # file and the persistent-gate condition never reuses another experiment's rulings.
+    store_options = {
+        name: fill_store_placeholders(
+            opts, experiment=cfg.name, condition=flags.name, seed=cfg.seed, run_id=run_id
+        )
+        for name, opts in agents_cfg.store_options.items()
+    }
+    decisions = load_object(agents_cfg.stores["decisions"])(**store_options.get("decisions", {}))
+    skills = load_object(agents_cfg.stores["skills"])(**store_options.get("skills", {}))
     if hasattr(skills, "bind_embedder"):
         skills.bind_embedder(lambda texts: llm.embed(texts, role=AgentRole.HIA))
     registry = env.primitives()

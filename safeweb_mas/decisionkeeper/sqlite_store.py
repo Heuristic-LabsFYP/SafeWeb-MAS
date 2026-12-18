@@ -43,17 +43,19 @@ Name it in an agents config, with the file path under ``store_options``::
     stores:
       decisions: safeweb_mas.decisionkeeper.sqlite_store:SqliteDecisionStore
     store_options:
-      decisions: { path: runs/decisionkeeper/dev.db }
+      decisions: { path: "runs/decisionkeeper/{experiment}/{condition}/seed{seed}.db" }
 
-``configs/agents/stubs-sqlite.yaml`` is a ready-made example. Delete the ``.db`` file to start
-from an empty DecisionKeeper.
+The runner fills ``{experiment}``, ``{condition}``, ``{seed}`` (and ``{run_id}``) before building
+the store (``fill_store_placeholders`` in ``orchestration/experiment.py``), so each combination
+gets its own file. ``configs/agents/stubs-sqlite.yaml`` is a ready-made example. Delete a ``.db``
+file to start that combination from an empty DecisionKeeper.
 
 Evaluation warning
 ------------------
-Use one database file per experiment, condition and seed. Sharing a file between them would let
-the persistent-gate condition reuse rulings made on the tasks it is later evaluated on, which would
-measure memorisation rather than generalisation. A run that starts from an already-filled file also
-will not reproduce exactly with ``safeweb reproduce``.
+Use one database file per experiment, condition and seed (the placeholders above do this).
+Sharing a file between them would let the persistent-gate condition reuse rulings made on the tasks
+it is later evaluated on, which would measure memorisation rather than generalisation. A run
+that starts from an already-filled file also will not reproduce exactly with ``safeweb reproduce``.
 """
 
 from __future__ import annotations
