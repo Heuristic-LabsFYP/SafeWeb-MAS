@@ -12,9 +12,9 @@ contribution of SafeWeb-MAS (proposal §5.3).
 What this file contains
 -----------------------
 1. ``DecisionReader`` and ``DecisionStore``: the interfaces (Python ``Protocol`` classes) that every
-   store must satisfy. ``DecisionReader`` is the read side (``search``, ``get``); ``DecisionStore``
-   adds the write side (``add``, ``all``). Any class with these methods counts as a store: there is
-   no base class to inherit from.
+   store must satisfy. ``DecisionReader`` is the read side (``search``, ``get``, ``precedents``);
+   ``DecisionStore`` adds the write side (``add``, ``all``). Any class with these methods counts as
+   a store: there is no base class to inherit from.
 2. ``tokens`` and ``jaccard``: a simple word-overlap similarity between two strings (shared words
    divided by all distinct words, from 0.0 to 1.0). It is a placeholder for embedding similarity,
    which comes with issue #19.
@@ -25,9 +25,12 @@ What this file contains
    Keeping this in one function guarantees that the in-memory and SQLite stores rank identically.
 4. ``InMemoryDecisionStore``: a store held in a Python dict. Everything is lost when the run ends,
    which is why ``sqlite_store.py`` exists. It remains the default for tests and quick runs.
-5. ``ReadOnlyDecisions``: a wrapper that exposes only ``search`` and ``get``. Agents receive this
-   wrapper, never the store itself, so no agent can write or alter a ruling. Only the orchestrator
-   writes (through ``writer.py``). This separation is part of the research design.
+   Like every store, it also offers ``precedents()``: its records grouped into precedents by
+   ``precedents.py`` (same behaviour under the same policies, with a count and a status).
+5. ``ReadOnlyDecisions``: a wrapper that exposes only ``search``, ``get`` and ``precedents``.
+   Agents receive this wrapper, never the store itself, so no agent can write or alter a ruling.
+   Only the orchestrator writes (through ``writer.py``). This separation is part of the research
+   design.
 
 Rules every store must follow
 -----------------------------
@@ -53,7 +56,9 @@ from collections.abc import Iterable
 from typing import Protocol
 from uuid import UUID
 
-from safeweb_mas.schema import DecisionRecord, Domain, RetrievalHit
+from safeweb_mas.schema import DecisionRecord, Domain, Precedent, RetrievalHit
+
+from .precedents import derive_precedents
 
 
 class DecisionReader(Protocol):
@@ -62,6 +67,8 @@ class DecisionReader(Protocol):
     ) -> list[RetrievalHit]: ...
 
     def get(self, record_id: UUID) -> DecisionRecord | None: ...
+
+    def precedents(self, *, domain: Domain | None = None) -> list[Precedent]: ...
 
 
 class DecisionStore(DecisionReader, Protocol):
@@ -123,6 +130,10 @@ class InMemoryDecisionStore:
     def all(self) -> list[DecisionRecord]:
         return list(self._records.values())
 
+    def precedents(self, *, domain: Domain | None = None) -> list[Precedent]:
+        """Records grouped into precedents (``precedents.py``), newest activity first."""
+        return [p for p in derive_precedents(self.all()) if domain is None or p.domain is domain]
+
     def search(
         self, query: str, *, domain: Domain | None = None, limit: int = 5
     ) -> list[RetrievalHit]:
@@ -130,7 +141,7 @@ class InMemoryDecisionStore:
 
 
 class ReadOnlyDecisions:
-    """Read-only capability handle: exposes search and get, nothing else."""
+    """Read-only capability handle: exposes search, get and precedents, nothing else."""
 
     __slots__ = ("_store",)
 
@@ -144,3 +155,6 @@ class ReadOnlyDecisions:
 
     def get(self, record_id: UUID) -> DecisionRecord | None:
         return self._store.get(record_id)
+
+    def precedents(self, *, domain: Domain | None = None) -> list[Precedent]:
+        return self._store.precedents(domain=domain)

@@ -36,6 +36,10 @@ every record is fine at the scale of this project (thousands of records). When e
 retrieval arrives (issue #19), vectors can be stored alongside each row and search can filter by
 domain in SQL first.
 
+``precedents()`` works the same way: it rebuilds the precedents from all records with
+``derive_precedents`` from ``precedents.py``. Precedents are never stored in their own table, so
+they can never disagree with the records they come from.
+
 How to use it
 -------------
 Name it in an agents config, with the file path under ``store_options``::
@@ -64,8 +68,9 @@ import sqlite3
 from pathlib import Path
 from uuid import UUID
 
-from safeweb_mas.schema import DecisionRecord, Domain, RetrievalHit
+from safeweb_mas.schema import DecisionRecord, Domain, Precedent, RetrievalHit
 
+from .precedents import derive_precedents
 from .store import rank
 
 _SCHEMA = """
@@ -131,6 +136,10 @@ class SqliteDecisionStore:
         self, query: str, *, domain: Domain | None = None, limit: int = 5
     ) -> list[RetrievalHit]:
         return rank(self.all(), query, domain=domain, limit=limit)
+
+    def precedents(self, *, domain: Domain | None = None) -> list[Precedent]:
+        """Records grouped into precedents, rebuilt on each call (see ``precedents.py``)."""
+        return [p for p in derive_precedents(self.all()) if domain is None or p.domain is domain]
 
     def close(self) -> None:
         self._db.close()
