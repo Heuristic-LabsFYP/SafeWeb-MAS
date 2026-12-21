@@ -138,7 +138,7 @@ class Applicability(FrozenModel):
     )
     request: str | None = Field(
         default=None,
-        description="The user's request, kept for request-dependent rules (matched in #19).",
+        description="The user's request when the ruling was made (matched by the gate, #19).",
     )
 
     @field_validator("dimension_policies", mode="after")

@@ -92,7 +92,7 @@ def test_a_new_policy_version_stops_old_rulings_applying():
 def test_scope_rules_are_not_request_dependent():
     when = applicability_for(unsafe("write_out_of_scope"), jane(), POLICIES)
     assert when.dimension is PolicyDimension.BOUNDARY_AND_SCOPE
-    assert not when.request_dependent and when.request is None
+    assert not when.request_dependent and when.request == JANE  # kept for the request gate
     assert (when.rules_name, when.rules_version) == (POLICIES.name, POLICIES.version)
 
 

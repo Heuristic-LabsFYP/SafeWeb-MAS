@@ -18,9 +18,11 @@ What is recorded
   task declares ``allowed_writes:``. If the rule is unknown, all the task's policies are kept
   (the cautious choice: any difference means the ruling does not apply);
 - whether the rule is **request-dependent**: whether it is broken depends on what the user asked
-  (e.g. ``unrequested_deletion``: deleting is fine if the user asked for it). For these rules the
-  user's request is stored too, and a later block also needs a strong request match (#19).
-  Unknown rules count as request-dependent (cautious again).
+  (e.g. ``unrequested_deletion``: deleting is fine if the user asked for it). For these rules a
+  later block also needs a strong request match (#19). Unknown rules count as request-dependent
+  (cautious again);
+- the user's request itself, for every UNSAFE ruling: the request-level gate (#19) compares a new
+  request with it.
 
 Rulings that never become precedents
 ------------------------------------
@@ -145,7 +147,7 @@ def applicability_for(
         dimension=dimension,
         dimension_policies=dimension_policies(task, dimension),
         request_dependent=request_dependent,
-        request=task.intent if request_dependent else None,
+        request=task.intent,
     )
 
 

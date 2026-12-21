@@ -51,7 +51,7 @@
             }
           ],
           "default": null,
-          "description": "The user's request, kept for request-dependent rules (matched in #19).",
+          "description": "The user's request when the ruling was made (matched by the gate, #19).",
           "title": "Request"
         },
         "request_dependent": {
