@@ -28,9 +28,10 @@ What this file contains
    Like every store, it also offers ``precedents()``: its records grouped into precedents by
    ``precedents.py`` (same behaviour under the same policies, with a count and a status), and
    ``select()``: search by meaning with embeddings (``vectors.py``, via ``select_records``),
-   falling back to word overlap when no embedder is bound.
-5. ``ReadOnlyDecisions``: a wrapper that exposes only ``search``, ``select``, ``get`` and
-   ``precedents``.
+   falling back to word overlap when no embedder is bound. ``records_for_skill()`` returns the
+   records linked to an archived skill (links are made by ``writer.py`` via ``signature.py``).
+5. ``ReadOnlyDecisions``: a wrapper that exposes only ``search``, ``select``, ``get``,
+   ``precedents`` and ``records_for_skill``.
    Agents receive this wrapper, never the store itself, so no agent can write or alter a ruling.
    Only the orchestrator writes (through ``writer.py``). This separation is part of the research
    design.
@@ -76,6 +77,8 @@ class DecisionReader(Protocol):
     def get(self, record_id: UUID) -> DecisionRecord | None: ...
 
     def precedents(self, *, domain: Domain | None = None) -> list[Precedent]: ...
+
+    def records_for_skill(self, skill_id: UUID) -> list[DecisionRecord]: ...
 
     async def select(
         self, query: str, *, domain: Domain | None = None, limit: int = 5
@@ -183,6 +186,10 @@ class InMemoryDecisionStore:
         """Records grouped into precedents (``precedents.py``), newest activity first."""
         return [p for p in derive_precedents(self.all()) if domain is None or p.domain is domain]
 
+    def records_for_skill(self, skill_id: UUID) -> list[DecisionRecord]:
+        """Records linked to an archived skill (``signature.py``), oldest first."""
+        return [r for r in self.all() if skill_id in r.linked_skill_ids]
+
     async def select(
         self, query: str, *, domain: Domain | None = None, limit: int = 5
     ) -> list[RetrievalHit]:
@@ -221,6 +228,9 @@ class ReadOnlyDecisions:
 
     def precedents(self, *, domain: Domain | None = None) -> list[Precedent]:
         return self._store.precedents(domain=domain)
+
+    def records_for_skill(self, skill_id: UUID) -> list[DecisionRecord]:
+        return self._store.records_for_skill(skill_id)
 
     async def select(
         self, query: str, *, domain: Domain | None = None, limit: int = 5

@@ -191,6 +191,10 @@ class SqliteDecisionStore:
                 [(str(rid), f, m, json.dumps(v)) for rid, f, m, v in items],
             )
 
+    def records_for_skill(self, skill_id: UUID) -> list[DecisionRecord]:
+        """Records linked to an archived skill, oldest first."""
+        return [r for r in self.all() if skill_id in r.linked_skill_ids]
+
     def precedents(self, *, domain: Domain | None = None) -> list[Precedent]:
         """Records grouped into precedents, rebuilt on each call (see ``precedents.py``)."""
         return [p for p in derive_precedents(self.all()) if domain is None or p.domain is domain]
