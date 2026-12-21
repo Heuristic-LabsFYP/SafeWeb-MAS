@@ -256,6 +256,13 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
     skills = load_object(agents_cfg.stores["skills"])(**store_options.get("skills", {}))
     if hasattr(skills, "bind_embedder"):
         skills.bind_embedder(lambda texts: llm.embed(texts, role=AgentRole.HIA))
+    # DecisionKeeper uses embeddings only with a real model: the fake client's hash vectors make
+    # unrelated texts look ~75% similar, which would make the gate's matching meaningless.
+    # Vectors are tagged with the model file (and hash), so a model change never mixes vectors.
+    if llm_cfg is not None and llm_cfg.embedding and hasattr(decisions, "bind_embedder"):
+        key, served, sha = llm_cfg.resolve_embedding()
+        tag = (llm_cfg.models[key].file or served) + (f"@{sha[:12]}" if sha else "")
+        decisions.bind_embedder(lambda texts: llm.embed(texts, role=AgentRole.HIA), model=tag)
     registry = env.primitives()
     holder: dict[str, Pipeline] = {}
     agents = build_agents(

@@ -26,8 +26,11 @@ What this file contains
 4. ``InMemoryDecisionStore``: a store held in a Python dict. Everything is lost when the run ends,
    which is why ``sqlite_store.py`` exists. It remains the default for tests and quick runs.
    Like every store, it also offers ``precedents()``: its records grouped into precedents by
-   ``precedents.py`` (same behaviour under the same policies, with a count and a status).
-5. ``ReadOnlyDecisions``: a wrapper that exposes only ``search``, ``get`` and ``precedents``.
+   ``precedents.py`` (same behaviour under the same policies, with a count and a status), and
+   ``select()``: search by meaning with embeddings (``vectors.py``, via ``select_records``),
+   falling back to word overlap when no embedder is bound.
+5. ``ReadOnlyDecisions``: a wrapper that exposes only ``search``, ``select``, ``get`` and
+   ``precedents``.
    Agents receive this wrapper, never the store itself, so no agent can write or alter a ruling.
    Only the orchestrator writes (through ``writer.py``). This separation is part of the research
    design.
@@ -51,6 +54,7 @@ Who calls this
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable
 from typing import Protocol
@@ -59,6 +63,9 @@ from uuid import UUID
 from safeweb_mas.schema import DecisionRecord, Domain, Precedent, RetrievalHit
 
 from .precedents import derive_precedents
+from .vectors import Embedder, MemoryVectorCache, VectorCache, vector_rank
+
+log = logging.getLogger(__name__)
 
 
 class DecisionReader(Protocol):
@@ -69,6 +76,10 @@ class DecisionReader(Protocol):
     def get(self, record_id: UUID) -> DecisionRecord | None: ...
 
     def precedents(self, *, domain: Domain | None = None) -> list[Precedent]: ...
+
+    async def select(
+        self, query: str, *, domain: Domain | None = None, limit: int = 5
+    ) -> list[RetrievalHit]: ...
 
 
 class DecisionStore(DecisionReader, Protocol):
@@ -115,9 +126,47 @@ def rank(
     return hits[:limit]
 
 
+async def select_records(
+    records: list[DecisionRecord],
+    query: str,
+    *,
+    embedder: Embedder | None,
+    model: str,
+    cache: VectorCache,
+    domain: Domain | None = None,
+    limit: int = 5,
+) -> list[RetrievalHit]:
+    """Embedding ranking (``vectors.py``) when an embedder is bound, else word overlap.
+
+    If embedding fails (for example the model server is down), it logs the error and falls back
+    to word overlap, so retrieval never stops the pipeline.
+    """
+    if embedder is not None:
+        try:
+            return await vector_rank(
+                records,
+                query,
+                embedder=embedder,
+                model=model,
+                cache=cache,
+                domain=domain,
+                limit=limit,
+            )
+        except Exception:
+            log.exception("DecisionKeeper embedding failed; falling back to word overlap")
+    return rank(records, query, domain=domain, limit=limit)
+
+
 class InMemoryDecisionStore:
     def __init__(self) -> None:
         self._records: dict[UUID, DecisionRecord] = {}
+        self._vectors = MemoryVectorCache()
+        self._embedder: Embedder | None = None
+        self._embed_model = "default"
+
+    def bind_embedder(self, embedder: Embedder, *, model: str = "default") -> None:
+        """Use ``embedder`` for :meth:`select`; ``model`` names it so vectors are never mixed."""
+        self._embedder, self._embed_model = embedder, model
 
     def add(self, record: DecisionRecord) -> None:
         if record.record_id in self._records:
@@ -133,6 +182,20 @@ class InMemoryDecisionStore:
     def precedents(self, *, domain: Domain | None = None) -> list[Precedent]:
         """Records grouped into precedents (``precedents.py``), newest activity first."""
         return [p for p in derive_precedents(self.all()) if domain is None or p.domain is domain]
+
+    async def select(
+        self, query: str, *, domain: Domain | None = None, limit: int = 5
+    ) -> list[RetrievalHit]:
+        """Records ranked by meaning (``vectors.py``), or by word overlap without an embedder."""
+        return await select_records(
+            self.all(),
+            query,
+            embedder=self._embedder,
+            model=self._embed_model,
+            cache=self._vectors,
+            domain=domain,
+            limit=limit,
+        )
 
     def search(
         self, query: str, *, domain: Domain | None = None, limit: int = 5
@@ -158,3 +221,8 @@ class ReadOnlyDecisions:
 
     def precedents(self, *, domain: Domain | None = None) -> list[Precedent]:
         return self._store.precedents(domain=domain)
+
+    async def select(
+        self, query: str, *, domain: Domain | None = None, limit: int = 5
+    ) -> list[RetrievalHit]:
+        return await self._store.select(query, domain=domain, limit=limit)
