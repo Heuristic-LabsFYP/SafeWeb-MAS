@@ -79,6 +79,7 @@ class StubRecordBuilder:
             action_type=action_type,
             generalised_pattern=pattern,
             description=description,
+            task_id=task.id,
         )
 
 

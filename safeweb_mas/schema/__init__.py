@@ -15,7 +15,16 @@ from .base import (
     utcnow,
 )
 from .context import GateDecision, RetrievalHit, SafetyContext
-from .decision import DecisionRecord
+from .decision import (
+    Applicability,
+    BehaviourSignature,
+    DecisionRecord,
+    Precedent,
+    PrecedentStatus,
+    RulingBasis,
+    RunProvenance,
+    precedent_id_for,
+)
 from .enums import (
     ActionType,
     AgentRole,
@@ -64,6 +73,7 @@ PERSISTED_MODELS: tuple[type[FrozenModel], ...] = (
     PrimitiveSpec,
     SafetyRuling,
     DecisionRecord,
+    Precedent,
     SafetyContext,
     PolicySet,
 )
@@ -76,7 +86,9 @@ __all__ = [
     "ActionSequenceEvidence",
     "ActionType",
     "AgentRole",
+    "Applicability",
     "ArtifactRef",
+    "BehaviourSignature",
     "BenchmarkRef",
     "Condition",
     "DecisionRecord",
@@ -99,6 +111,8 @@ __all__ = [
     "PolicyRule",
     "PolicySet",
     "PolicyTrigger",
+    "Precedent",
+    "PrecedentStatus",
     "PrimitiveCall",
     "PrimitiveRegistry",
     "PrimitiveSpec",
@@ -107,7 +121,9 @@ __all__ = [
     "Ref",
     "RetrievalEvidence",
     "RetrievalHit",
+    "RulingBasis",
     "RulingStage",
+    "RunProvenance",
     "SafetyContext",
     "SafetyRuling",
     "Severity",
@@ -124,5 +140,6 @@ __all__ = [
     "Verdict",
     "VerifierOutputEvidence",
     "new_id",
+    "precedent_id_for",
     "utcnow",
 ]
