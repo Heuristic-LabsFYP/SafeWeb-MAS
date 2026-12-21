@@ -28,6 +28,8 @@ What is left out, and why
   ``basis`` is ``precedent``. Counting these would let every block raise the confidence of the
   precedent that caused it, a feedback loop the agent-memory literature warns about
   (A-MemGuard, arXiv:2510.02373). They stay in the store for the audit trail.
+- Rejections that judged nothing about behaviour: ``invalid_program`` (a malformed proposal) and
+  ``verifier_error`` (the Verifier crashed). See ``applicability.py``.
 
 Status and verdict
 ------------------
@@ -52,6 +54,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable
 
+from safeweb_mas.decisionkeeper.applicability import NOT_PRECEDENTS
 from safeweb_mas.schema import (
     DecisionRecord,
     Precedent,
@@ -78,11 +81,13 @@ def grouping_key(record: DecisionRecord) -> str:
 
 
 def is_evidence(record: DecisionRecord) -> bool:
-    """True if the record is a fresh ruling on behaviour, not a reuse or a revocation."""
+    """True if the record is a fresh ruling on behaviour: not a reuse, a revocation, or a
+    rejection that judged nothing about behaviour (``invalid_program``, ``verifier_error``)."""
     return (
         record.revokes is None
         and record.stage is not RulingStage.GATE
         and record.basis is not RulingBasis.PRECEDENT
+        and record.violated_rule not in NOT_PRECEDENTS
     )
 
 

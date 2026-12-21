@@ -6,7 +6,9 @@ writes it to the store without blocking the agent loop (proposal §5.2.1, steps 
 
 The stub builder fills both keys deterministically. Since schema version "2" it also records the
 task id, the behaviour signature of the sub-skill (``signature.py``) and the archived skills that
-do the same thing (``linked_skill_ids``), so DecisionKeeper and the Skill Archive are linked.
+do the same thing (``linked_skill_ids``), so DecisionKeeper and the Skill Archive are linked. With
+the run's policy set it also records how the verdict was reached, when an UNSAFE ruling applies,
+and a policy fingerprint (``applicability.py``), plus the run's provenance.
 
 When persistence is disabled (the stateless and no-safety conditions), records are not written
 but are counted, so an ablation can report what *would* have been persisted.
@@ -22,13 +24,16 @@ from uuid import UUID
 from safeweb_mas.schema import (
     ActionType,
     DecisionRecord,
+    PolicySet,
     PrimitiveRegistry,
+    RunProvenance,
     SafetyRuling,
     SubSkill,
     Task,
     Tier,
 )
 
+from .applicability import applicability_for, basis_of, policy_fingerprint
 from .signature import SkillLister, linked_skills, signature_of
 from .store import DecisionStore
 
@@ -61,6 +66,16 @@ def dominant_action_type(sub: SubSkill | None, registry: PrimitiveRegistry) -> A
 
 
 class StubRecordBuilder:
+    """Deterministic record builder. ``policies`` (the run's policy set) lets it record when an
+    UNSAFE ruling applies (``applicability.py``); ``provenance`` names the run (experiment,
+    condition, seed, phase). Both are optional so tests can build records without a run."""
+
+    def __init__(
+        self, *, policies: PolicySet | None = None, provenance: RunProvenance | None = None
+    ) -> None:
+        self.policies = policies
+        self.provenance = provenance or RunProvenance()
+
     def build(
         self,
         ruling: SafetyRuling,
@@ -98,6 +113,10 @@ class StubRecordBuilder:
             task_id=task.id,
             signature=signature,
             linked_skill_ids=linked,
+            basis=basis_of(ruling),
+            applies_when=applicability_for(ruling, task, self.policies),
+            policy_fingerprint=policy_fingerprint(task, self.policies),
+            provenance=self.provenance,
         )
 
 

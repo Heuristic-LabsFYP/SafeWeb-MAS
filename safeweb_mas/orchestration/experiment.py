@@ -21,11 +21,12 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from safeweb_mas.agents.registry import AgentsConfig, build_agents, load_object
+from safeweb_mas.decisionkeeper.writer import StubRecordBuilder
 from safeweb_mas.llm import LLMConfig, LocalLLMClient, Transport, UsageLedger, check_health
 from safeweb_mas.llm.config import CacheMode, Defaults
 from safeweb_mas.llm.testing import FakeLLMClient, fake_config
 from safeweb_mas.safety.policies import load_policies
-from safeweb_mas.schema import AgentRole, TaskResult, new_id
+from safeweb_mas.schema import AgentRole, RunProvenance, TaskResult, new_id
 from safeweb_mas.tracing import (
     Manifest,
     RunLayout,
@@ -284,6 +285,11 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
         flags=flags,
         settings=cfg.settings,
         run_id=run_id,
+        # DecisionKeeper records when a ruling applies (the run's policies) and which run made it.
+        record_builder=StubRecordBuilder(
+            policies=load_policies(agents_cfg.policies),
+            provenance=RunProvenance(experiment=cfg.name, condition=flags.name, seed=cfg.seed),
+        ),
         tracer=tracer,
     )
     holder["p"] = pipeline

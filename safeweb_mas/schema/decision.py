@@ -136,6 +136,10 @@ class Applicability(FrozenModel):
         default=False,
         description="True if whether the rule is broken depends on what the user asked.",
     )
+    request: str | None = Field(
+        default=None,
+        description="The user's request, kept for request-dependent rules (matched in #19).",
+    )
 
     @field_validator("dimension_policies", mode="after")
     @classmethod

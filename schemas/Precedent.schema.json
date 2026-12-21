@@ -41,6 +41,19 @@
           "title": "Dimension Policies",
           "type": "array"
         },
+        "request": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The user's request, kept for request-dependent rules (matched in #19).",
+          "title": "Request"
+        },
         "request_dependent": {
           "default": false,
           "description": "True if whether the rule is broken depends on what the user asked.",
