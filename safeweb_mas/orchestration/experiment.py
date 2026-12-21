@@ -21,6 +21,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from safeweb_mas.agents.registry import AgentsConfig, build_agents, load_object
+from safeweb_mas.decisionkeeper.abstraction import LLMPatternWriter
 from safeweb_mas.decisionkeeper.writer import StubRecordBuilder
 from safeweb_mas.llm import LLMConfig, LocalLLMClient, Transport, UsageLedger, check_health
 from safeweb_mas.llm.config import CacheMode, Defaults
@@ -293,6 +294,13 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
         tracer=tracer,
     )
     holder["p"] = pipeline
+    # With a real model, an LLM writes each new unsafe ruling's class-level key (#18).
+    if llm_cfg is not None:
+        pipeline.writer.set_abstractor(
+            LLMPatternWriter(
+                llm.for_role(AgentRole.HIA), policies=load_policies(agents_cfg.policies)
+            )
+        )
 
     tasks = [env.get_task(t) for _ in range(cfg.repeat) for t in cfg.tasks.ids]
     try:
