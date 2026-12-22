@@ -8,10 +8,13 @@
   produced the same program, or when :meth:`SkillLibrary.promote` is called. With
   ``require_verification`` it must also have passed functional verification (#11). A new version
   names its predecessor in ``parent_id``, and that predecessor is SUPERSEDED when the new version
-  becomes ACTIVE. Only ACTIVE skills are ever retrieved.
+  becomes ACTIVE. A new version needs only ``min_support_versions`` trajectories, because its
+  lineage already earned support. Only ACTIVE skills are ever retrieved.
 * **Duplicates.** A skill whose program matches a live entry is not stored again. Its trajectory
   is counted as support for that entry, so repeated induction strengthens one skill instead of
-  filling the archive with copies.
+  filling the archive with copies. This holds for new versions too.
+* **Use.** Each step in which the Acting Agent called a skill is logged with how it went (#12).
+  Refinement reads these records to find skills that fail in use.
 * **Selection.** :meth:`SkillLibrary.select` ranks ACTIVE skills by the cosine similarity between
   the query's embedding and each skill's summary. It can filter by domain and by page URL. Without
   an embedder it falls back to lexical overlap. :meth:`SkillLibrary.search` is the synchronous,
@@ -37,10 +40,9 @@ from safeweb_mas.schema import (
     SkillVerification,
     VerificationStatus,
 )
+from safeweb_mas.skills.archive import LIVE, SkillUse, UseOutcome, lineage, newest_live
 
 Embedder = Callable[[Sequence[str]], Awaitable[list[list[float]]]]
-
-LIVE = frozenset({SkillStatus.CANDIDATE, SkillStatus.ACTIVE})
 
 TRANSITIONS: dict[SkillStatus, frozenset[SkillStatus]] = {
     SkillStatus.CANDIDATE: frozenset({SkillStatus.ACTIVE, SkillStatus.REJECTED}),
@@ -72,20 +74,23 @@ class SkillLibrary:
         path: str | Path | None = None,
         *,
         min_support: int = 2,
+        min_support_versions: int = 1,
         min_score: float = 0.35,
         require_verification: bool = False,
         embedder: Embedder | None = None,
     ) -> None:
-        if min_support < 1:
-            raise ValueError("min_support must be at least 1")
+        if min_support < 1 or min_support_versions < 1:
+            raise ValueError("min_support and min_support_versions must be at least 1")
         self.path = Path(path) if path is not None else None
         self.min_support = min_support
+        self.min_support_versions = min_support_versions
         self.min_score = min_score
         self.require_verification = require_verification
         self._embedder = embedder
         self._skills: dict[UUID, Skill] = {}
         self._support: dict[UUID, set[UUID]] = {}
         self._reasons: dict[UUID, str] = {}
+        self._uses: dict[UUID, dict[tuple[UUID, int], SkillUse]] = {}
         self._vectors: dict[UUID, list[float]] = {}
         self._replaying = False
         if self.path is not None and self.path.exists():
@@ -108,11 +113,11 @@ class SkillLibrary:
                 raise ValueError(f"parent {skill.parent_id} is not in the library")
             if skill.version != parent.version + 1:
                 raise ValueError(f"version {skill.version} does not follow {parent.version}")
-        else:
-            same = self._live_match(skill)
-            if same is not None:
-                self.add_support(same.id, skill.provenance.trajectory_id)
-                return
+        # A copy of a live skill, new version or not, supports that skill instead.
+        same = self._live_match(skill)
+        if same is not None:
+            self.add_support(same.id, skill.provenance.trajectory_id)
+            return
         self._log({"op": "add", "skill": skill.model_dump(mode="json")})
         self._skills[skill.id] = skill
         self._support[skill.id] = {skill.provenance.trajectory_id}
@@ -197,15 +202,40 @@ class SkillLibrary:
 
     def versions(self, skill_id: UUID) -> list[Skill]:
         """Every version in the lineage of ``skill_id``, oldest first."""
-        root = self._skills[skill_id]
-        while root.parent_id is not None:
-            root = self._skills[root.parent_id]
-        lineage, frontier = [root], [root.id]
-        while frontier:
-            children = [s for s in self._skills.values() if s.parent_id in frontier]
-            lineage += children
-            frontier = [c.id for c in children]
-        return sorted(lineage, key=lambda s: s.version)
+        return lineage(self._skills, skill_id)
+
+    def head(self, skill_id: UUID) -> Skill | None:
+        """The newest CANDIDATE or ACTIVE version in the lineage of ``skill_id``, if any.
+
+        Refinement only improves the head, so a lineage grows one version at a time.
+        """
+        return newest_live(self._skills, skill_id)
+
+    # -- use ------------------------------------------------------------------------------------
+
+    def record_use(self, use: SkillUse) -> None:
+        """Record a step that called a stored skill. The same step is counted once."""
+        if use.skill_id not in self._skills:
+            raise KeyError(use.skill_id)
+        key = (use.trajectory_id, use.step_index)
+        if key in self._uses.get(use.skill_id, {}):
+            return
+        self._log(
+            {
+                "op": "use",
+                "id": str(use.skill_id),
+                "trajectory": str(use.trajectory_id),
+                "step": use.step_index,
+                "outcome": use.outcome,
+                "error": use.error,
+            }
+        )
+        self._uses.setdefault(use.skill_id, {})[key] = use
+
+    def uses(self, skill_id: UUID, outcome: UseOutcome | None = None) -> int:
+        """How many recorded steps called the skill, optionally only those with ``outcome``."""
+        recorded = self._uses.get(skill_id, {}).values()
+        return sum(1 for u in recorded if outcome is None or u.outcome == outcome)
 
     # -- internals --------------------------------------------------------------------------------
 
@@ -236,9 +266,10 @@ class SkillLibrary:
 
     def _maybe_promote(self, skill_id: UUID) -> None:
         skill = self._skills[skill_id]
+        needed = self.min_support if skill.parent_id is None else self.min_support_versions
         if (
             skill.status is SkillStatus.CANDIDATE
-            and self.support(skill_id) >= self.min_support
+            and self.support(skill_id) >= needed
             and self._admissible(skill)
         ):
             self._set_status(skill_id, SkillStatus.ACTIVE, f"support {self.support(skill_id)}")
@@ -292,6 +323,17 @@ class SkillLibrary:
             self._support[skill.id] = {skill.provenance.trajectory_id}
         elif op == "support":
             self._support[UUID(event["id"])].add(UUID(event["trajectory"]))
+        elif op == "use":
+            use = SkillUse(
+                skill_id=UUID(event["id"]),
+                trajectory_id=UUID(event["trajectory"]),
+                step_index=int(event["step"]),
+                outcome=event["outcome"],
+                error=event.get("error"),
+            )
+            if use.skill_id not in self._skills:
+                raise KeyError(use.skill_id)
+            self._uses.setdefault(use.skill_id, {})[(use.trajectory_id, use.step_index)] = use
         elif op == "verify":
             result = SkillVerification.model_validate(event["result"])
             self._skills[result.skill_id] = self._skills[result.skill_id].model_copy(

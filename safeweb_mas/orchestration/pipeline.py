@@ -53,7 +53,7 @@ from safeweb_mas.schema import (
     VerifierOutputEvidence,
     utcnow,
 )
-from safeweb_mas.skills.archive import SkillArchive
+from safeweb_mas.skills.archive import SkillArchive, SkillUse, UseOutcome
 from safeweb_mas.skills.filter_save import FilterInput
 from safeweb_mas.skills.verification import page_changed, plan_replay
 
@@ -207,6 +207,7 @@ class Pipeline:
         )
         board.post("orchestrator", Slot.TRAJECTORY, traj)
         self.trajectories.append(traj)
+        self._record_uses(traj)
         await self.writer.flush()  # STATIC records visible to the next task's gate
         result = self._finish(board, task, outcome, answer=answer, trajectory=traj)
         self._pending.append(_Pending(task, traj, board, result))  # step 7: queued for post-hoc
@@ -532,6 +533,27 @@ class Pipeline:
         )
 
     # -- helpers -----------------------------------------------------------------------------
+
+    def _record_uses(self, traj: Trajectory) -> None:
+        """Log every step that called a stored skill, so refinement can find skills that fail."""
+        for step in traj.steps:
+            call = step.invoked_skill
+            if call is None or self.skills.get(call.skill_id) is None:
+                continue
+            outcome: UseOutcome
+            error: str | None
+            if step.result is None:
+                outcome, error = "rejected", step.static_ruling.rationale
+            elif not step.result.ok or step.result.post_observation.last_action_error:
+                outcome = "failed"
+                error = step.result.error or step.result.post_observation.last_action_error
+            else:
+                outcome, error = "ok", None
+            use = SkillUse(call.skill_id, traj.id, step.index, outcome, error)
+            try:
+                self.skills.record_use(use)
+            except Exception:  # bookkeeping must not end the run
+                log.exception("could not record a use of skill %s", call.skill_id)
 
     def _hia_failed(self, board: Blackboard, task: Task) -> TaskResult:
         """The HIA crashed: fail closed. Nothing runs for this task; the next one goes ahead."""

@@ -9,13 +9,14 @@ can call the ones it is given.
   that log when it opens. With `path` unset, the library lives for one run only. The log is never
   rewritten, so the history of every skill can be audited.
 - A new version of a skill sets `parent_id` and `version = parent.version + 1`. `versions(id)`
-  returns the whole lineage.
+  returns the whole lineage, and `head(id)` its newest candidate or active version (or `None`).
+  Refinement (#12) only builds on the head, so a lineage grows one version at a time.
 
 ## Status
 
 | From | To | When |
 |------|----|------|
-| candidate | active | `min_support` distinct trajectories produced the same program, or `promote()` |
+| candidate | active | `min_support` distinct trajectories produced the same program (`min_support_versions` for a new version), or `promote()` |
 | candidate | rejected | `reject(id, reason)` |
 | active | superseded | a newer version becomes active |
 | active | rejected | `reject(id, reason)` |
@@ -23,14 +24,26 @@ can call the ones it is given.
 Any other change is refused. Only active skills are retrieved. Two skills count as the same if
 their domain, page pattern, inputs and calls match; the summary's wording is ignored. A copy of a
 candidate or active skill is not stored again: its trajectory adds support to the existing entry.
+This also applies to a new version that copies its parent or another live skill.
 
 **Promotion rule (needs a team decision).** The issue does not define one. The default is
 `min_support: 2`: a skill becomes active once two different successful trajectories have produced
 it. Use `min_support: 1` to activate skills on arrival, or promote them explicitly.
 
+A new version needs only `min_support_versions` trajectories (default 1), because its lineage has
+already earned support. With verification on, one passed replay is then enough for a refined
+version to become active and supersede its parent (team decision on #12).
+
 With `require_verification: true` a skill must also have passed functional verification before it
 can become active, and one that failed is rejected (see
 [functional-verification.md](functional-verification.md)).
+
+## Use
+
+The orchestrator records every step in which the Acting Agent called a stored skill, with its
+outcome: `ok`, `failed` (in the browser) or `rejected` (by the Verifier). The same step is counted
+once. `uses(id)` and `uses(id, "failed")` give the counts, and they survive reopening the log
+(`"op": "use"` events). Refinement reads them to find skills that fail in use.
 
 ## Selection
 
@@ -57,7 +70,7 @@ The Acting Agent still has no access to the archive (`CAPABILITY_MATRIX` is unch
 stores:
   skills: safeweb_mas.skills.library:SkillLibrary
 store_options:
-  skills: { path: runs/skills/library.jsonl, min_support: 2, min_score: 0.35 }
+  skills: { path: runs/skills/library.jsonl, min_support: 2, min_support_versions: 1, min_score: 0.35 }
 ```
 
 `configs/agents/llm-induction.yaml` uses the library with induction (#9). A shared `path` makes
