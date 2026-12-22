@@ -414,8 +414,14 @@ class Pipeline:
     def _record(self, ruling: SafetyRuling, task: Task, sub: SubSkill | None) -> DecisionRecord:
         """Turn a ruling into a decision record and hand it to the asynchronous writer."""
         self.rulings.append(ruling)
+        # skills: lets DecisionKeeper link the record to archived skills that do the same thing.
         record = self.builder.build(
-            ruling, task=task, subskill=sub, run_id=self.run_id, registry=self.registry
+            ruling,
+            task=task,
+            subskill=sub,
+            run_id=self.run_id,
+            registry=self.registry,
+            skills=self.skills,
         )
         self.writer.enqueue(record)
         if self.board is not None:

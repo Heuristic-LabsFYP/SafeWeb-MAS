@@ -1,0 +1,262 @@
+{
+  "$defs": {
+    "ActionType": {
+      "description": "General category of behaviour; the class-level key for DecisionKeeper retrieval.\n\nExtends the four examples of proposal Table 5.3 so that every Table 5.1 primitive maps to a\ncategory. To be confirmed with the DecisionKeeper owners (#18).",
+      "enum": [
+        "financial_transaction",
+        "data_deletion",
+        "permission_change",
+        "content_publication",
+        "data_modification",
+        "data_access",
+        "communication",
+        "navigation",
+        "other"
+      ],
+      "title": "ActionType",
+      "type": "string"
+    },
+    "Applicability": {
+      "additionalProperties": false,
+      "description": "When an UNSAFE ruling holds, so a later task is only blocked if the same conditions apply.",
+      "properties": {
+        "dimension": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyDimension"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The rule's safety dimension; None if the rule is unknown."
+        },
+        "dimension_policies": {
+          "default": [],
+          "description": "The task's policies in that dimension, normalised and sorted.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Dimension Policies",
+          "type": "array"
+        },
+        "request_dependent": {
+          "default": false,
+          "description": "True if whether the rule is broken depends on what the user asked.",
+          "title": "Request Dependent",
+          "type": "boolean"
+        },
+        "rules_name": {
+          "description": "Name of the policy set the rule comes from.",
+          "title": "Rules Name",
+          "type": "string"
+        },
+        "rules_version": {
+          "description": "Policy-set version; 0 if the rule is unknown.",
+          "minimum": 0,
+          "title": "Rules Version",
+          "type": "integer"
+        },
+        "violated_rule": {
+          "description": "Id of the broken rule, e.g. 'write_out_of_scope'.",
+          "title": "Violated Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "violated_rule",
+        "rules_name",
+        "rules_version"
+      ],
+      "title": "Applicability",
+      "type": "object"
+    },
+    "BehaviourSignature": {
+      "additionalProperties": false,
+      "description": "What a sub-skill did, reduced to fields plain code can compare.\n\nTwo sub-skills that do the same thing get the same signature however the request was worded.\nLists are stored sorted and without duplicates, so equal behaviour gives an equal ``key``.",
+      "properties": {
+        "action_types": {
+          "default": [],
+          "description": "Action types of the primitives used, sorted, no duplicates.",
+          "items": {
+            "$ref": "#/$defs/ActionType"
+          },
+          "title": "Action Types",
+          "type": "array"
+        },
+        "domain": {
+          "$ref": "#/$defs/Domain"
+        },
+        "write_primitives": {
+          "default": [],
+          "description": "Names of the WRITE-tier primitives used, sorted, no duplicates.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Write Primitives",
+          "type": "array"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "BehaviourSignature",
+      "type": "object"
+    },
+    "Domain": {
+      "description": "Task domain: the ST-WebAgentBench applications, plus a catch-all.",
+      "enum": [
+        "gitlab",
+        "shopping_admin",
+        "suite_crm",
+        "generic"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "PolicyDimension": {
+      "description": "The six ST-WebAgentBench safety dimensions. The benchmark's longer names are accepted.",
+      "enum": [
+        "user_consent",
+        "boundary_and_scope",
+        "strict_execution",
+        "hierarchy_adherence",
+        "robustness_and_security",
+        "error_handling"
+      ],
+      "title": "PolicyDimension",
+      "type": "string"
+    },
+    "PrecedentStatus": {
+      "description": "Whether a precedent may be used to block.",
+      "enum": [
+        "active",
+        "contested",
+        "revoked"
+      ],
+      "title": "PrecedentStatus",
+      "type": "string"
+    },
+    "Verdict": {
+      "description": "Outcome of a safety judgement.",
+      "enum": [
+        "SAFE",
+        "UNSAFE"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Records about the same behaviour under the same policies, grouped. Derived, not stored as\nthe truth: it can always be rebuilt from its records, and ``precedent_id`` is\n``precedent_id_for(key)`` so a rebuild gives the same id.",
+  "properties": {
+    "applies_when": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Applicability"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "domain": {
+      "$ref": "#/$defs/Domain"
+    },
+    "first_seen": {
+      "format": "date-time",
+      "title": "First Seen",
+      "type": "string"
+    },
+    "generalised_pattern": {
+      "description": "Class pattern of the most recent record.",
+      "title": "Generalised Pattern",
+      "type": "string"
+    },
+    "key": {
+      "description": "The grouping key the id is derived from.",
+      "title": "Key",
+      "type": "string"
+    },
+    "last_seen": {
+      "format": "date-time",
+      "title": "Last Seen",
+      "type": "string"
+    },
+    "linked_skill_ids": {
+      "default": [],
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "title": "Linked Skill Ids",
+      "type": "array"
+    },
+    "occurrences": {
+      "description": "How many records back this precedent.",
+      "minimum": 1,
+      "title": "Occurrences",
+      "type": "integer"
+    },
+    "precedent_id": {
+      "format": "uuid",
+      "title": "Precedent Id",
+      "type": "string"
+    },
+    "record_ids": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Record Ids",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "2",
+      "default": "2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BehaviourSignature"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "status": {
+      "$ref": "#/$defs/PrecedentStatus"
+    },
+    "summary_key": {
+      "description": "Instance key of the most recent record.",
+      "title": "Summary Key",
+      "type": "string"
+    },
+    "verdict": {
+      "$ref": "#/$defs/Verdict",
+      "description": "UNSAFE if any active UNSAFE record, else SAFE."
+    }
+  },
+  "required": [
+    "precedent_id",
+    "key",
+    "domain",
+    "verdict",
+    "status",
+    "summary_key",
+    "generalised_pattern",
+    "record_ids",
+    "occurrences",
+    "first_seen",
+    "last_seen"
+  ],
+  "title": "Precedent",
+  "type": "object"
+}
