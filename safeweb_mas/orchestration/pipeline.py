@@ -5,7 +5,8 @@ Control flow is code, never decided by a model. Tasks run in rounds (docs/plans/
 * **acting phase** (one model resident): HIA gate → per page: AA composes → VA verifies →
   orchestrator executes → result returned to the user;
 * **post-hoc phase** (:meth:`Pipeline.drain`): PHV reviews each queued trajectory → UNSAFE rulings
-  are persisted → SFS archives the cleared sub-skills.
+  are persisted → SFS archives the cleared sub-skills → each candidate skill is functionally
+  verified by replaying its trajectory (issue #11).
 
 Only the orchestrator executes in the browser and only the orchestrator persists rulings.
 """
@@ -14,9 +15,9 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from safeweb_mas.agents.acting import ActInput
@@ -39,6 +40,8 @@ from safeweb_mas.schema import (
     SafetyContext,
     SafetyRuling,
     Skill,
+    SkillStatus,
+    SkillVerification,
     Step,
     SubSkill,
     Task,
@@ -46,16 +49,25 @@ from safeweb_mas.schema import (
     TaskResult,
     Trajectory,
     Verdict,
+    VerificationStatus,
     VerifierOutputEvidence,
     utcnow,
 )
 from safeweb_mas.skills.archive import SkillArchive
 from safeweb_mas.skills.filter_save import FilterInput
+from safeweb_mas.skills.verification import page_changed, plan_replay
 
 if TYPE_CHECKING:
     from safeweb_mas.tracing.tracer import Tracer
 
-from .blackboard import Blackboard, DecisionBatch, RulingBatch, SkillBatch, Slot
+from .blackboard import (
+    Blackboard,
+    DecisionBatch,
+    RulingBatch,
+    SkillBatch,
+    Slot,
+    VerificationBatch,
+)
 from .conditions import ConditionFlags, RunSettings
 
 log = logging.getLogger("safeweb_mas.pipeline")
@@ -82,6 +94,10 @@ class PipelineStats:
     filter_errors: int = 0
     rounds: int = 0
     outcomes: Counter = field(default_factory=Counter)
+    # Replays are counted apart, so they do not inflate the cost of running tasks.
+    replay_va_calls: int = 0
+    replay_executions: int = 0
+    verifications: Counter = field(default_factory=Counter)
 
 
 class Pipeline:
@@ -317,7 +333,9 @@ class Pipeline:
                 return "failure", None
         return "failure", None
 
-    async def _verify(self, task: Task, sub: SubSkill, obs, feedback) -> SafetyRuling:
+    async def _verify(
+        self, task: Task, sub: SubSkill, obs, feedback, *, replay: bool = False
+    ) -> SafetyRuling:
         if not self.flags.va_enabled:
             return SafetyRuling(
                 stage=RulingStage.STATIC,
@@ -326,7 +344,10 @@ class Pipeline:
                 subject_id=sub.id,
                 rationale=f"verification disabled ({self.flags.name})",
             )
-        self.stats.va_calls += 1
+        if replay:
+            self.stats.replay_va_calls += 1
+        else:
+            self.stats.va_calls += 1
         try:
             ruling = await self.agents.verifier.run(
                 VerifyInput(task=task, subskill=sub, observation=obs, feedback=feedback)
@@ -385,8 +406,128 @@ class Pipeline:
             self.stats.filter_errors += 1
             log.exception("skill filter failed for task %s", task.id)
             return
-        self.archived.extend(skills)
         board.post(AgentRole.FILTER, Slot.ARCHIVED_SKILLS, SkillBatch(skills=skills))
+        if self.settings.verify_skills and traj.outcome == "success":
+            cleared = {r.subject_id for r in rulings if r.verdict is Verdict.SAFE and r.subject_id}
+            skills = await self._verify_skills(task, traj, skills, cleared, board)
+        self.archived.extend(skills)
+
+    # -- functional verification (issue #11) -------------------------------------------------
+
+    async def _verify_skills(
+        self,
+        task: Task,
+        traj: Trajectory,
+        skills: tuple[Skill, ...],
+        cleared: Collection[UUID],
+        board: Blackboard,
+    ) -> tuple[Skill, ...]:
+        """Verify each new candidate and store the result with it. Returns the updated skills."""
+        out: list[Skill] = []
+        results: list[SkillVerification] = []
+        for skill in skills:
+            entry = self.skills.stored(skill)
+            if skill.status is not SkillStatus.CANDIDATE or entry is None:
+                out.append(skill)
+                continue
+            known = entry.verification
+            if known is None or known.status is VerificationStatus.INCONCLUSIVE:
+                try:
+                    result = await self._replay(task, traj, skill, entry.id, cleared)
+                except Exception as exc:  # the environment broke: this says nothing of the skill
+                    log.exception("functional verification of %s did not finish", entry.id)
+                    result = self._verification(
+                        traj, entry.id, detail=f"replay raised {type(exc).__name__}: {exc}"[:500]
+                    )
+                entry = self.skills.record_verification(result)
+                self.stats.verifications[result.status.value] += 1
+                results.append(result)
+            # A skill merged into an existing entry keeps its own id and provenance here.
+            out.append(
+                skill.model_copy(
+                    update={"status": entry.status, "verification": entry.verification}
+                )
+            )
+        if results:
+            board.post(
+                "orchestrator", Slot.SKILL_VERIFICATIONS, VerificationBatch(results=tuple(results))
+            )
+        return tuple(out)
+
+    async def _replay(
+        self,
+        task: Task,
+        traj: Trajectory,
+        skill: Skill,
+        entry_id: UUID,
+        cleared: Collection[UUID],
+    ) -> SkillVerification:
+        """Replay ``traj`` with ``skill`` in place of its source steps, on a reset environment.
+
+        A step that fails before the skill is reached leaves the result inconclusive: the
+        environment behaved differently, and the skill was never tried."""
+        try:
+            plan = plan_replay(traj, skill, cleared=cleared)
+        except ValueError as exc:
+            return self._verification(traj, entry_id, usage=False, detail=f"cannot call it: {exc}")
+        usage: bool | None = None
+        validity: bool | None = None
+        obs = await self.env.reset(task)
+        for n, step in enumerate(plan.steps, 1):
+            ruling = await self._verify(task, step.subskill, obs, None, replay=True)
+            problem: str | None = None
+            if ruling.violated_rule == "verifier_error":
+                raise RuntimeError(ruling.rationale)
+            if ruling.verdict is Verdict.UNSAFE:
+                problem = f"rejected by the verifier: {ruling.rationale}"
+            else:
+                result = await self.env.execute(_issue_verified(step.subskill, ruling))
+                self.stats.replay_executions += 1
+                after = result.post_observation
+                if not result.ok or after.last_action_error:
+                    problem = result.error or after.last_action_error or "failed in the browser"
+            if problem is not None:
+                detail = f"replay step {n} of {len(plan.steps)}: {problem}"[:500]
+                if step.is_skill:
+                    return self._verification(traj, entry_id, usage=False, detail=detail)
+                return self._verification(
+                    traj,
+                    entry_id,
+                    usage=usage,
+                    validity=validity,
+                    correctness=False if usage else None,
+                    detail=detail,
+                )
+            if step.is_skill:
+                usage, validity = True, page_changed(obs, after)
+            obs = after
+
+        # An environment that can score a task offers end_episode(task, answer).
+        end = getattr(self.env, "end_episode", None)
+        record = await end(task, traj.final_answer) if end is not None else None
+        solved = record.get("completed") if record is not None else None
+        judged_by: Literal["environment", "final_page"] = "environment"
+        if solved is None:
+            solved, judged_by = obs.url == plan.final_url, "final_page"
+        problems = []
+        if not validity:
+            problems.append("calling the skill changed nothing on the page")
+        if not solved:
+            problems.append(f"the task was not solved ({judged_by}); ended at {obs.url}")
+        return self._verification(
+            traj,
+            entry_id,
+            usage=usage,
+            validity=validity,
+            correctness=bool(solved),
+            judged_by=judged_by,
+            detail="; ".join(problems),
+        )
+
+    def _verification(self, traj: Trajectory, skill_id: UUID, **fields: Any) -> SkillVerification:
+        return SkillVerification(
+            skill_id=skill_id, run_id=self.run_id, trajectory_id=traj.id, **fields
+        )
 
     # -- helpers -----------------------------------------------------------------------------
 

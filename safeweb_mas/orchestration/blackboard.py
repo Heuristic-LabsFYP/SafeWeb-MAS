@@ -19,6 +19,7 @@ from safeweb_mas.schema import (
     FrozenModel,
     SafetyRuling,
     Skill,
+    SkillVerification,
     utcnow,
 )
 
@@ -34,6 +35,7 @@ class Slot(StrEnum):
     TRAJECTORY = "trajectory"
     POSTHOC_RULINGS = "posthoc_rulings"
     ARCHIVED_SKILLS = "archived_skills"
+    SKILL_VERIFICATIONS = "skill_verifications"
     DECISION_RECORDS = "decision_records"
     FINAL_RESULT = "final_result"
 
@@ -52,6 +54,7 @@ WRITE_PERMISSIONS: dict[Author, frozenset[Slot]] = {
             Slot.OBSERVATION,
             Slot.EXECUTION_RESULT,
             Slot.TRAJECTORY,
+            Slot.SKILL_VERIFICATIONS,
             Slot.DECISION_RECORDS,
             Slot.FINAL_RESULT,
         }
@@ -69,6 +72,10 @@ class RulingBatch(FrozenModel):
 
 class SkillBatch(FrozenModel):
     skills: tuple[Skill, ...]
+
+
+class VerificationBatch(FrozenModel):
+    results: tuple[SkillVerification, ...]
 
 
 class DecisionBatch(FrozenModel):

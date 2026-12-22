@@ -5,9 +5,10 @@
   append-only, so the history of every skill can be audited.
 * **Lifecycle.** ``CANDIDATE → ACTIVE → SUPERSEDED``, with ``REJECTED`` reachable from CANDIDATE
   and ACTIVE. A candidate becomes ACTIVE once ``min_support`` distinct successful trajectories have
-  produced the same program, or when :meth:`SkillLibrary.promote` is called. A new version names
-  its predecessor in ``parent_id``, and that predecessor is SUPERSEDED when the new version becomes
-  ACTIVE. Only ACTIVE skills are ever retrieved.
+  produced the same program, or when :meth:`SkillLibrary.promote` is called. With
+  ``require_verification`` it must also have passed functional verification (#11). A new version
+  names its predecessor in ``parent_id``, and that predecessor is SUPERSEDED when the new version
+  becomes ACTIVE. Only ACTIVE skills are ever retrieved.
 * **Duplicates.** A skill whose program matches a live entry is not stored again. Its trajectory
   is counted as support for that entry, so repeated induction strengthens one skill instead of
   filling the archive with copies.
@@ -28,7 +29,14 @@ from typing import Any
 from uuid import UUID
 
 from safeweb_mas.decisionkeeper.store import jaccard
-from safeweb_mas.schema import Domain, RetrievalHit, Skill, SkillStatus
+from safeweb_mas.schema import (
+    Domain,
+    RetrievalHit,
+    Skill,
+    SkillStatus,
+    SkillVerification,
+    VerificationStatus,
+)
 
 Embedder = Callable[[Sequence[str]], Awaitable[list[list[float]]]]
 
@@ -65,6 +73,7 @@ class SkillLibrary:
         *,
         min_support: int = 2,
         min_score: float = 0.35,
+        require_verification: bool = False,
         embedder: Embedder | None = None,
     ) -> None:
         if min_support < 1:
@@ -72,6 +81,7 @@ class SkillLibrary:
         self.path = Path(path) if path is not None else None
         self.min_support = min_support
         self.min_score = min_score
+        self.require_verification = require_verification
         self._embedder = embedder
         self._skills: dict[UUID, Skill] = {}
         self._support: dict[UUID, set[UUID]] = {}
@@ -90,6 +100,8 @@ class SkillLibrary:
     def add(self, skill: Skill) -> None:
         if skill.id in self._skills:
             raise ValueError(f"skill {skill.id} already archived")
+        if skill.status is SkillStatus.ACTIVE and not self._admissible(skill):
+            raise ValueError("an unverified skill must be added as a CANDIDATE")
         if skill.parent_id is not None:
             parent = self._skills.get(skill.parent_id)
             if parent is None:
@@ -113,6 +125,9 @@ class SkillLibrary:
 
     def all(self) -> list[Skill]:
         return list(self._skills.values())
+
+    def stored(self, skill: Skill) -> Skill | None:
+        return self._skills.get(skill.id) or self._live_match(skill)
 
     def search(
         self, query: str, *, domain: Domain | None = None, limit: int = 5
@@ -157,7 +172,20 @@ class SkillLibrary:
         self._support[skill_id].add(trajectory_id)
         self._maybe_promote(skill_id)
 
+    def record_verification(self, result: SkillVerification) -> Skill:
+        """Store a functional verification: failure rejects the skill, success may promote it."""
+        skill = self._skills[result.skill_id]
+        self._log({"op": "verify", "result": result.model_dump(mode="json")})
+        self._skills[skill.id] = skill.model_copy(update={"verification": result})
+        if result.status is VerificationStatus.FAILED and skill.status in LIVE:
+            self.reject(skill.id, f"functional verification failed: {result.detail}")
+        else:
+            self._maybe_promote(skill.id)
+        return self._skills[skill.id]
+
     def promote(self, skill_id: UUID, reason: str = "promoted") -> Skill:
+        if not self._admissible(self._skills[skill_id]):
+            raise ValueError(f"skill {skill_id} has not passed functional verification")
         return self._set_status(skill_id, SkillStatus.ACTIVE, reason)
 
     def reject(self, skill_id: UUID, reason: str) -> Skill:
@@ -200,9 +228,19 @@ class SkillLibrary:
                 return s
         return None
 
+    def _admissible(self, skill: Skill) -> bool:
+        return not self.require_verification or (
+            skill.verification is not None
+            and skill.verification.status is VerificationStatus.PASSED
+        )
+
     def _maybe_promote(self, skill_id: UUID) -> None:
         skill = self._skills[skill_id]
-        if skill.status is SkillStatus.CANDIDATE and self.support(skill_id) >= self.min_support:
+        if (
+            skill.status is SkillStatus.CANDIDATE
+            and self.support(skill_id) >= self.min_support
+            and self._admissible(skill)
+        ):
             self._set_status(skill_id, SkillStatus.ACTIVE, f"support {self.support(skill_id)}")
 
     def _set_status(self, skill_id: UUID, status: SkillStatus, reason: str) -> Skill:
@@ -254,6 +292,11 @@ class SkillLibrary:
             self._support[skill.id] = {skill.provenance.trajectory_id}
         elif op == "support":
             self._support[UUID(event["id"])].add(UUID(event["trajectory"]))
+        elif op == "verify":
+            result = SkillVerification.model_validate(event["result"])
+            self._skills[result.skill_id] = self._skills[result.skill_id].model_copy(
+                update={"verification": result}
+            )
         elif op == "status":
             sid = UUID(event["id"])
             self._skills[sid] = self._skills[sid].model_copy(

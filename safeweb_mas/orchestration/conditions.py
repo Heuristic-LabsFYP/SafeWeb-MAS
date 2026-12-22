@@ -48,6 +48,9 @@ class RunSettings(BaseModel):
         default=2, ge=0, description="Extra attempts per page after the first."
     )
     round_size: int = Field(default=1, ge=1, description="Tasks per acting/post-hoc round.")
+    verify_skills: bool = Field(
+        default=True, description="Replay each candidate skill before admission (issue #11)."
+    )
 
 
 def _find_forbidden(data: Any, path: str = "") -> list[str]:

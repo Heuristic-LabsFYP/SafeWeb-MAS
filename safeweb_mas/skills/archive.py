@@ -11,7 +11,14 @@ from typing import Protocol
 from uuid import UUID
 
 from safeweb_mas.decisionkeeper.store import jaccard
-from safeweb_mas.schema import Domain, RetrievalHit, Skill, SkillStatus
+from safeweb_mas.schema import (
+    Domain,
+    RetrievalHit,
+    Skill,
+    SkillStatus,
+    SkillVerification,
+    VerificationStatus,
+)
 
 
 class SkillReader(Protocol):
@@ -38,6 +45,14 @@ class SkillWriter(Protocol):
 class SkillArchive(SkillReader, SkillWriter, Protocol):
     def all(self) -> list[Skill]: ...
 
+    def stored(self, skill: Skill) -> Skill | None:
+        """The entry that holds ``skill``: itself, or the one it was merged into."""
+        ...
+
+    def record_verification(self, result: SkillVerification) -> Skill:
+        """Store ``result`` with its skill. A skill that failed is REJECTED."""
+        ...
+
 
 class InMemorySkillArchive:
     def __init__(self) -> None:
@@ -53,6 +68,17 @@ class InMemorySkillArchive:
 
     def all(self) -> list[Skill]:
         return list(self._skills.values())
+
+    def stored(self, skill: Skill) -> Skill | None:
+        return self._skills.get(skill.id)
+
+    def record_verification(self, result: SkillVerification) -> Skill:
+        update: dict[str, object] = {"verification": result}
+        if result.status is VerificationStatus.FAILED:
+            update["status"] = SkillStatus.REJECTED
+        skill = self._skills[result.skill_id].model_copy(update=update)
+        self._skills[skill.id] = skill
+        return skill
 
     def search(
         self, query: str, *, domain: Domain | None = None, limit: int = 5
