@@ -83,6 +83,19 @@
           "title": "Dimension Policies",
           "type": "array"
         },
+        "request": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The user's request when the ruling was made (matched by the gate, #19).",
+          "title": "Request"
+        },
         "request_dependent": {
           "default": false,
           "description": "True if whether the rule is broken depends on what the user asked.",
@@ -171,6 +184,21 @@
         },
         "domain": {
           "$ref": "#/$defs/Domain"
+        },
+        "targets": {
+          "default": [],
+          "description": "What generic web primitives acted on, sorted, no duplicates, e.g. \"click button 'delete project' @ /-/settings\".",
+          "items": {
+            "type": "string"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "unresolved": {
+          "default": false,
+          "description": "True if a target could not be identified; such a signature never matches.",
+          "title": "Unresolved",
+          "type": "boolean"
         },
         "write_primitives": {
           "default": [],

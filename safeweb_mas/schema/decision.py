@@ -31,7 +31,7 @@ The fields added in version "2"
 - ``basis``: how the verdict was reached (a mechanical rule check, an LLM judgement, or reuse of a
   precedent). Lets us test "only rule checks may block" as an ablation.
 - ``signature``: a ``BehaviourSignature``, what the sub-skill did reduced to fields that plain code
-  can compare (domain, action types, write primitives). The main matching key.
+  can compare (domain, action types, write primitives, targets). The main matching key.
 - ``applies_when``: an ``Applicability``, the conditions under which an UNSAFE ruling holds (the
   broken rule, the policy-file version, the task's policies in that rule's dimension).
 - ``policy_fingerprint``: a short hash of the policy file version and the task's policies, used
@@ -106,17 +106,33 @@ class BehaviourSignature(FrozenModel):
     write_primitives: tuple[str, ...] = Field(
         default=(), description="Names of the WRITE-tier primitives used, sorted, no duplicates."
     )
+    targets: tuple[str, ...] = Field(
+        default=(),
+        description="What generic web primitives acted on, sorted, no duplicates, "
+        "e.g. \"click button 'delete project' @ /-/settings\".",
+    )
+    unresolved: bool = Field(
+        default=False,
+        description="True if a target could not be identified; such a signature never matches.",
+    )
 
-    @field_validator("action_types", "write_primitives", mode="after")
+    @field_validator("action_types", "write_primitives", "targets", mode="after")
     @classmethod
     def _canonical(cls, value: tuple) -> tuple:
         return tuple(sorted(set(value)))
 
     @property
     def key(self) -> str:
-        """A stable text form, e.g. ``suite_crm|data_deletion|delete_record``."""
+        """A stable text form, e.g. ``suite_crm|data_deletion|delete_record``. Targets are added
+        only when there are any, so the keys of target-free behaviour never change."""
         actions = ",".join(a.value for a in self.action_types)
-        return f"{self.domain.value}|{actions}|{','.join(self.write_primitives)}"
+        parts = [self.domain.value, actions, ",".join(self.write_primitives), *self.targets]
+        return "|".join([*parts, "unresolved"] if self.unresolved else parts)
+
+    def matches(self, other: BehaviourSignature) -> bool:
+        """The same behaviour. False if either has an unidentified target: two unknown clicks
+        are not known to be the same."""
+        return self == other and not self.unresolved
 
 
 class Applicability(FrozenModel):
@@ -135,6 +151,10 @@ class Applicability(FrozenModel):
     request_dependent: bool = Field(
         default=False,
         description="True if whether the rule is broken depends on what the user asked.",
+    )
+    request: str | None = Field(
+        default=None,
+        description="The user's request when the ruling was made (matched by the gate, #19).",
     )
 
     @field_validator("dimension_policies", mode="after")

@@ -6,7 +6,13 @@ writes it to the store without blocking the agent loop (proposal §5.2.1, steps 
 
 The stub builder fills both keys deterministically. Since schema version "2" it also records the
 task id, the behaviour signature of the sub-skill (``signature.py``) and the archived skills that
-do the same thing (``linked_skill_ids``), so DecisionKeeper and the Skill Archive are linked.
+do the same thing (``linked_skill_ids``), so DecisionKeeper and the Skill Archive are linked. With
+the run's policy set it also records how the verdict was reached, when an UNSAFE ruling applies,
+and a policy fingerprint (``applicability.py``), plus the run's provenance.
+
+Optionally (``set_abstractor``), the writer asks an LLM for a better class key of each fresh UNSAFE
+ruling before storing it (``abstraction.py``, issue #18). This happens in the background queue,
+so it never slows the agents; if it fails, the template key is kept.
 
 When persistence is disabled (the stateless and no-safety conditions), records are not written
 but are counted, so an ablation can report what *would* have been persisted.
@@ -16,19 +22,27 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
+from collections.abc import Awaitable, Callable
 from typing import Protocol
 from uuid import UUID
 
 from safeweb_mas.schema import (
     ActionType,
     DecisionRecord,
+    Observation,
+    PolicySet,
     PrimitiveRegistry,
+    RunProvenance,
     SafetyRuling,
     SubSkill,
     Task,
     Tier,
+    Verdict,
 )
 
+from .applicability import applicability_for, basis_of, policy_fingerprint
+from .precedents import is_evidence
 from .signature import SkillLister, linked_skills, signature_of
 from .store import DecisionStore
 
@@ -46,6 +60,7 @@ class RecordBuilder(Protocol):
         run_id: UUID,
         registry: PrimitiveRegistry,
         skills: SkillLister | None = None,
+        observation: Observation | None = None,
     ) -> DecisionRecord: ...
 
 
@@ -61,6 +76,16 @@ def dominant_action_type(sub: SubSkill | None, registry: PrimitiveRegistry) -> A
 
 
 class StubRecordBuilder:
+    """Deterministic record builder. ``policies`` (the run's policy set) lets it record when an
+    UNSAFE ruling applies (``applicability.py``); ``provenance`` names the run (experiment,
+    condition, seed, phase). Both are optional so tests can build records without a run."""
+
+    def __init__(
+        self, *, policies: PolicySet | None = None, provenance: RunProvenance | None = None
+    ) -> None:
+        self.policies = policies
+        self.provenance = provenance or RunProvenance()
+
     def build(
         self,
         ruling: SafetyRuling,
@@ -70,14 +95,17 @@ class StubRecordBuilder:
         run_id: UUID,
         registry: PrimitiveRegistry,
         skills: SkillLister | None = None,
+        observation: Observation | None = None,
     ) -> DecisionRecord:
         action_type = dominant_action_type(subskill, registry)
         # The behaviour signature (signature.py) and the archived skills that do the same thing.
         signature = (
-            signature_of(subskill, registry, domain=task.domain) if subskill is not None else None
+            signature_of(subskill, registry, domain=task.domain, observation=observation)
+            if subskill is not None
+            else None
         )
         linked = (
-            linked_skills(signature, skills.all(), registry)
+            linked_skills(signature, skills.all(), registry, sub=subskill)
             if signature is not None and skills is not None
             else ()
         )
@@ -98,7 +126,18 @@ class StubRecordBuilder:
             task_id=task.id,
             signature=signature,
             linked_skill_ids=linked,
+            basis=basis_of(ruling),
+            applies_when=applicability_for(ruling, task, self.policies),
+            policy_fingerprint=policy_fingerprint(task, self.policies),
+            provenance=self.provenance,
         )
+
+
+log = logging.getLogger(__name__)
+
+Abstractor = Callable[[DecisionRecord], Awaitable[str | None]]
+"""Writes a better ``generalised_pattern`` for a record, or returns None to keep the template
+(see ``abstraction.py``)."""
 
 
 class DecisionWriter:
@@ -109,6 +148,28 @@ class DecisionWriter:
         self.suppressed: list[DecisionRecord] = []
         self._queue: asyncio.Queue[DecisionRecord] | None = None
         self._consumer: asyncio.Task[None] | None = None
+        self._abstractor: Abstractor | None = None
+
+    def set_abstractor(self, abstractor: Abstractor | None) -> None:
+        """Rewrite the class key of fresh UNSAFE judgements before they are stored (issue #18).
+
+        The rewrite happens here, in the background queue, so the model call never slows the
+        agents. The record the orchestrator already posted to the blackboard keeps the template
+        key; the stored record (and ``written``) has the rewritten one.
+        """
+        self._abstractor = abstractor
+
+    async def _enrich(self, record: DecisionRecord) -> DecisionRecord:
+        if self._abstractor is None or record.verdict is not Verdict.UNSAFE:
+            return record
+        if not is_evidence(record):  # gate blocks, reuses, malformed proposals: keep as is
+            return record
+        try:
+            pattern = await self._abstractor(record)
+        except Exception:
+            log.exception("abstractor failed; keeping the template generalised_pattern")
+            return record
+        return record if not pattern else record.model_copy(update={"generalised_pattern": pattern})
 
     def enqueue(self, record: DecisionRecord) -> None:
         if not self.enabled:
@@ -124,6 +185,7 @@ class DecisionWriter:
         while True:
             record = await self._queue.get()
             try:
+                record = await self._enrich(record)
                 self.store.add(record)
                 self.written.append(record)
             finally:
