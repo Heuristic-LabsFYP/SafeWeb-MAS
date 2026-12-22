@@ -279,17 +279,13 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
         extra_options=env.agent_options(),
     )
     policies = load_policies(agents_cfg.policies)
-    # The check before the Verifier (#20) uses the HIA's thresholds, and embeddings only with a
-    # real model (see above).
+    # The check before the Verifier (#20) uses the HIA's thresholds, so both gates agree.
     hia = agents_cfg.options.get(AgentRole.HIA, {})
     matcher = Matcher(
         decisions,
         registry=registry,
         policies=policies,
         thresholds=Thresholds(**{k: hia[k] for k in ("strong", "partial") if k in hia}),
-        embedder=(lambda texts: llm.embed(texts, role=AgentRole.HIA))
-        if llm_cfg is not None and llm_cfg.embedding
-        else None,
     )
     pipeline = Pipeline(
         matcher=matcher,

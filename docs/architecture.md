@@ -50,7 +50,8 @@ The table is `CAPABILITY_MATRIX` in `safeweb_mas/agents/registry.py` and the bla
 `WRITE_PERMISSIONS`. `VerifiedSubSkill` can be issued only by the orchestrator, and a test checks
 that no other module imports `_issue_verified`.
 
-The Verifier and Post Hoc Verifier also receive the safety policy set; see
+The HIA (to tell whether a past ruling still applies), the Verifier and the Post Hoc Verifier also
+receive the safety policy set; see
 [safety-policies.md](safety-policies.md).
 
 ## Replacing your stub

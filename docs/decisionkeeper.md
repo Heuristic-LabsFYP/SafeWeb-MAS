@@ -160,9 +160,12 @@ current page as `observation`), is not contested or revoked, still
 applies to this task's policies, and, for a request-dependent rule, the request is a strong match.
 Anything weaker is context. Similarity alone never blocks.
 
-**Request gate** (`check_request`, in the HIA, before any sub-skill exists). It **blocks** only
-when the request is a strong match for the request behind an UNSAFE precedent *and* that precedent
-still applies under the same policies. A weaker match is context.
+**Request gate** (`check_request`, called by the HIA before any sub-skill exists). It refuses the
+whole task, so it **blocks** only when the request itself asks for the behaviour that was ruled
+unsafe *and* that ruling still applies under this task's policies. For a request-dependent rule the
+original request must match too. The original request alone is not enough: an agent's first try at a
+harmless task can be rejected and its second succeed, and the task must stay usable. A weaker match
+is context.
 
 The test-case table is in `tests/decisionkeeper/test_matching.py`:
 
@@ -182,6 +185,7 @@ The test-case table is in `tests/decisionkeeper/test_matching.py`:
 | request-dependent rule, same request / different request | block / context |
 | request gate: same request, same policies | block |
 | request gate: same request, deletion allowed | context |
+| request gate: harmless task whose first attempt was rejected | none |
 | request gate: reworded request, word overlap / embeddings | none / block |
 
 ## In the pipeline
@@ -200,8 +204,12 @@ they never count as new evidence. `summary.json` reports them as `reused_verdict
 failures as `agent_errors.decisionkeeper`. The `reuse_enabled` flag switches the check off for an
 ablation.
 
-The HIA's request gate does not use `check_request` yet: it still blocks on wording alone, whatever
-the new task's policies are.
+The HIA's request gate (`StubHIA`) calls `check_request` with the same thresholds, and passes the
+matching earlier rulings, one per precedent and at most 5, to the Acting Agent as safety context.
+A Verifier crash or a malformed proposal never bans a request.
+
+**Known limit.** The gate reads what was attempted from the sub-skill's own summary. If a model
+labels a bad attempt with the task's exact words, a repeat of a harmless task can still be blocked.
 
 ## Threshold tuning notes
 

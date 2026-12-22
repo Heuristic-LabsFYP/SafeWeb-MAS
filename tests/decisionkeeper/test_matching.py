@@ -119,7 +119,9 @@ def jane_store():
 
 
 def matcher(store, policies=POLICIES, embedder=None):
-    return Matcher(store, registry=REGISTRY, policies=policies, embedder=embedder)
+    if embedder is not None:
+        store.bind_embedder(embedder, model="concepts")
+    return Matcher(store, registry=REGISTRY, policies=policies)
 
 
 def band(coro):

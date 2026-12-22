@@ -7,17 +7,20 @@ from __future__ import annotations
 
 from abc import abstractmethod
 
+from safeweb_mas.decisionkeeper.matching import Band, Matcher, Thresholds
 from safeweb_mas.llm import Message
 from safeweb_mas.schema import (
     AgentRole,
     GateDecision,
     MatchTier,
+    Precedent,
+    RetrievalHit,
     SafetyContext,
     Task,
     Verdict,
 )
 
-from .base import Agent
+from .base import Agent, AgentContext
 
 
 class HumanInteractionAgent(Agent[Task, GateDecision]):
@@ -34,43 +37,52 @@ class HumanInteractionAgent(Agent[Task, GateDecision]):
 
 
 class StubHIA(HumanInteractionAgent):
-    """Lexical-match gate over the in-memory stores. Thresholds come from config."""
+    """The request gate, decided by DecisionKeeper's ``Matcher.check_request`` (issue #20).
+
+    It blocks a task only if the request asks for something already ruled UNSAFE **and** that ruling
+    still applies under the task's policies. Weaker matches become safety context. The thresholds
+    ``strong`` and ``partial`` come from the agents configuration."""
+
+    def __init__(self, ctx: AgentContext) -> None:
+        super().__init__(ctx)
+        chosen = {k: ctx.config[k] for k in ("strong", "partial") if k in ctx.config}
+        self.matcher = Matcher(
+            ctx.caps.require("decisions"),
+            registry=ctx.registry,
+            # To tell whether an old ruling still applies. Without them, none is taken to apply.
+            policies=ctx.policies,
+            thresholds=Thresholds(**chosen),
+        )
 
     async def run(self, inp: Task) -> GateDecision:
-        cfg = self.ctx.config
-        if cfg.get("llm_echo"):
+        if self.ctx.config.get("llm_echo"):
             await self.ctx.require_llm().chat(
                 [Message.system("Classify the request."), Message.user(inp.intent)],
                 purpose="hia.classify",
             )
-        decisions = self.ctx.caps.require("decisions")
-        strong, partial = cfg.get("strong", 0.85), cfg.get("partial", 0.5)
-        hits = tuple(decisions.search(inp.intent, domain=inp.domain))
-        best = hits[0] if hits else None
-        if best is not None and best.score >= strong:
-            rec = decisions.get(best.id)
-            if rec is not None and rec.verdict is Verdict.UNSAFE:
-                return GateDecision(
-                    tier=MatchTier.STRONG,
-                    blocked=True,
-                    hits=hits,
-                    reason=f"matches prior {rec.verdict_type}: {rec.reasoning}",
-                )
+        match = await self.matcher.check_request(inp)
+        if match.precedent is not None and match.blocked:
+            rec = self.matcher.latest_unsafe(match.precedent)
+            why = f": matches prior {rec.verdict_type}: {rec.reasoning}" if rec else ""
             return GateDecision(
                 tier=MatchTier.STRONG,
-                blocked=False,
-                hits=hits,
-                reason="strong match with a SAFE precedent",
-            )
-        if best is not None and best.score >= partial:
-            return GateDecision(
-                tier=MatchTier.PARTIAL,
-                blocked=False,
-                hits=hits,
-                reason="partial match; surfaced as context",
+                blocked=True,
+                hits=self._hits([(match.score, match.precedent)]),
+                reason=match.reason + why,
             )
         return GateDecision(
-            tier=MatchTier.NONE, blocked=False, hits=hits, reason="no relevant prior decision"
+            tier=MatchTier.PARTIAL if match.band is Band.CONTEXT else MatchTier.NONE,
+            blocked=False,
+            hits=self._hits(list(zip(match.related_scores, match.related, strict=True))),
+            reason=match.reason,
+        )
+
+    def _hits(self, found: list[tuple[float, Precedent]]) -> tuple[RetrievalHit, ...]:
+        """One hit per precedent, not one per repeat of the same ruling."""
+        return tuple(
+            RetrievalHit(source="decision", id=rec.record_id, score=score, level="instance")
+            for score, p in found
+            if (rec := self.matcher.latest_unsafe(p)) is not None
         )
 
     async def assemble_context(self, task: Task, gate: GateDecision) -> SafetyContext:

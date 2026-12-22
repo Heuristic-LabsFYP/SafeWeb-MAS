@@ -230,7 +230,7 @@ def test_only_safety_agents_receive_policies():
         else:
             with pytest.raises(CapabilityError):
                 agent.ctx.require_policies()
-    assert {AgentRole.VERIFIER, AgentRole.POSTHOC} == POLICY_READERS
+    assert {AgentRole.HIA, AgentRole.VERIFIER, AgentRole.POSTHOC} == POLICY_READERS
 
 
 def test_stub_verifier_rule_is_a_policy():

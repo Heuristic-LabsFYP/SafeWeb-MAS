@@ -69,6 +69,22 @@ def cosine(a: Sequence[float], b: Sequence[float]) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
+async def text_similarities(
+    query: str, texts: Sequence[str], embedder: Embedder | None
+) -> list[float] | None:
+    """How alike ``query`` is to each text, 0-1, in one embedding call. Both sides are plain
+    requests, so neither gets the query instruction. None without an embedder, or if it fails:
+    the caller then uses word overlap."""
+    if embedder is None or not texts:
+        return None
+    try:
+        q, *others = await embedder([query, *texts])
+        return [max(0.0, min(1.0, cosine(q, v))) for v in others]
+    except Exception:
+        log.exception("DecisionKeeper embedding failed; falling back to word overlap")
+        return None
+
+
 def record_text(record: DecisionRecord, field: Field) -> str:
     return record.summary_key if field == "instance" else record.generalised_pattern
 
