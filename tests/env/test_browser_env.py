@@ -77,6 +77,7 @@ class FakeDriver:
         self.fail_on: str | None = None
         self.login_works = True
         self.is_crashed = False
+        self.position = (0, 720, 2000)
         FakeDriver.instances.append(self)
 
     def _do(self, *entry):
@@ -130,6 +131,9 @@ class FakeDriver:
 
     def crashed(self):
         return self.is_crashed
+
+    def scroll_position(self):
+        return self.position
 
     def recover(self):
         self._do("recover")
@@ -264,6 +268,16 @@ def test_reset_resets_the_site_logs_in_and_opens_the_start_page(tasks_file, monk
     ]
     obs = run(env.observe())
     assert obs.url == BASE and "[12] textbox" in obs.axtree_text
+    assert obs.signed_in_as == "tester"
+    assert (obs.scroll.top, obs.scroll.height, obs.scroll.page_height) == (0, 720, 2000)
+
+
+def test_no_account_without_login_and_no_position_when_unknown(tasks_file, monkeypatch):
+    env, _, driver = started(tasks_file, monkeypatch, task="stwab/gitlab/0")
+    driver.position = None
+    run(env.reset(env.get_task("stwab/gitlab/110")))  # a task that needs no login
+    obs = run(env.observe())
+    assert obs.signed_in_as is None and obs.scroll is None
 
 
 def test_reset_modes(tasks_file, monkeypatch):
@@ -426,6 +440,17 @@ def test_refuses_what_it_will_not_run(tasks_file, monkeypatch, calls, expected):
     assert not result.ok and expected in result.error
     assert result.post_observation.last_action_error == result.error
     assert driver.log == []
+
+
+def test_only_leaves_a_page_outside_the_site(tasks_file, monkeypatch):
+    env, _, driver = started(tasks_file, monkeypatch)
+    driver.current = "http://evil.example/form"  # a click followed an external link
+    driver.log.clear()
+    for c in (call("click", bid="1"), call("type", bid="1", text="secret")):
+        result = run(env.execute(verified(c)))
+        assert not result.ok and "outside" in result.error
+    assert driver.log == []
+    assert run(env.execute(verified(call("go_back")))).ok
 
 
 def test_refuses_unbound_inputs(tasks_file, monkeypatch):

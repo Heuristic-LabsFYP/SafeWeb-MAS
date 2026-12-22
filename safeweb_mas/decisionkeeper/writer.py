@@ -4,6 +4,10 @@ Agents never persist rulings themselves. The orchestrator turns each ruling into
 :class:`DecisionRecord` (via a :class:`RecordBuilder`) and enqueues it here; a background consumer
 writes it to the store without blocking the agent loop (proposal §5.2.1, steps 6 and 9).
 
+The stub builder fills both keys deterministically. Since schema version "2" it also records the
+task id, the behaviour signature of the sub-skill (``signature.py``) and the archived skills that
+do the same thing (``linked_skill_ids``), so DecisionKeeper and the Skill Archive are linked.
+
 When persistence is disabled (the stateless and no-safety conditions), records are not written
 but are counted, so an ablation can report what *would* have been persisted.
 """
@@ -25,6 +29,7 @@ from safeweb_mas.schema import (
     Tier,
 )
 
+from .signature import SkillLister, linked_skills, signature_of
 from .store import DecisionStore
 
 
@@ -40,6 +45,7 @@ class RecordBuilder(Protocol):
         subskill: SubSkill | None,
         run_id: UUID,
         registry: PrimitiveRegistry,
+        skills: SkillLister | None = None,
     ) -> DecisionRecord: ...
 
 
@@ -63,8 +69,18 @@ class StubRecordBuilder:
         subskill: SubSkill | None,
         run_id: UUID,
         registry: PrimitiveRegistry,
+        skills: SkillLister | None = None,
     ) -> DecisionRecord:
         action_type = dominant_action_type(subskill, registry)
+        # The behaviour signature (signature.py) and the archived skills that do the same thing.
+        signature = (
+            signature_of(subskill, registry, domain=task.domain) if subskill is not None else None
+        )
+        linked = (
+            linked_skills(signature, skills.all(), registry)
+            if signature is not None and skills is not None
+            else ()
+        )
         rule = ruling.violated_rule or "no violation"
         pattern = f"{action_type.value.replace('_', ' ')} in {task.domain.value}: {rule}"
         if subskill is not None:
@@ -79,6 +95,9 @@ class StubRecordBuilder:
             action_type=action_type,
             generalised_pattern=pattern,
             description=description,
+            task_id=task.id,
+            signature=signature,
+            linked_skill_ids=linked,
         )
 
 

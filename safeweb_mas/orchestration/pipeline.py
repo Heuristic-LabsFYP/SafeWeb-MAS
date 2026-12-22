@@ -30,6 +30,7 @@ from safeweb_mas.safety.verifier import VerifyInput
 from safeweb_mas.schema import (
     AgentRole,
     DecisionRecord,
+    ExecutionResult,
     GateDecision,
     MatchTier,
     PrimitiveRegistry,
@@ -74,7 +75,7 @@ log = logging.getLogger("safeweb_mas.pipeline")
 @dataclass
 class _Pending:
     task: Task
-    trajectory: Trajectory | None  # None when blocked at the gate
+    trajectory: Trajectory | None  # None when blocked at the gate or the gate failed
     board: Blackboard
     result: TaskResult
 
@@ -88,6 +89,8 @@ class PipelineStats:
     executions: int = 0
     phv_calls: int = 0
     phv_errors: int = 0
+    hia_errors: int = 0
+    filter_errors: int = 0
     rounds: int = 0
     outcomes: Counter = field(default_factory=Counter)
     # Replays are counted apart, so they do not inflate the cost of running tasks.
@@ -161,7 +164,10 @@ class Pipeline:
         started = utcnow()
 
         # Steps 1–3: retrieval gate.
-        gate = await self._gate(task)
+        try:
+            gate = await self._gate(task)
+        except Exception:
+            return self._hia_failed(board, task)
         board.post(AgentRole.HIA, Slot.GATE_DECISION, gate)
         if gate.blocked and self.flags.gate_enabled:
             self.stats.gate_blocks += 1
@@ -173,17 +179,21 @@ class Pipeline:
 
         # Step 4: safety context.
         if self.flags.context_enabled:
-            ctx = await self.agents.hia.assemble_context(task, gate)
+            try:
+                ctx = await self.agents.hia.assemble_context(task, gate)
+            except Exception:
+                return self._hia_failed(board, task)
         else:
             ctx = SafetyContext(task=task, gate=gate)
         board.post(AgentRole.HIA, Slot.SAFETY_CONTEXT, ctx)
 
         # Step 5: per-page compose → verify → execute.
+        steps: list[Step] = []
         try:
-            steps, outcome, answer = await self._act(task, ctx, board)
+            outcome, answer = await self._act(task, ctx, board, steps)
         except Exception:  # an agent or the environment crashed: record, do not propagate
             log.exception("acting phase failed for task %s", task.id)
-            steps, outcome, answer = [], "error", None
+            outcome, answer = "error", None  # steps already taken are kept and reviewed
 
         traj = Trajectory(
             run_id=self.run_id,
@@ -238,12 +248,12 @@ class Pipeline:
         return await self.agents.hia.run(task)
 
     async def _act(
-        self, task: Task, ctx: SafetyContext, board: Blackboard
-    ) -> tuple[list[Step], TaskOutcome, str | None]:
+        self, task: Task, ctx: SafetyContext, board: Blackboard, steps: list[Step]
+    ) -> tuple[TaskOutcome, str | None]:
+        """Appends to ``steps`` as it goes, so that a crash does not lose what already ran."""
         s = self.settings
         obs = await self.env.reset(task)
         board.post("orchestrator", Slot.OBSERVATION, obs)
-        steps: list[Step] = []
         for page in range(s.max_pages):
             feedback: SafetyRuling | None = None
             last_error: str | None = None
@@ -261,9 +271,9 @@ class Pipeline:
                     )
                 )
                 if out.finish:
-                    return steps, "success", out.final_answer
+                    return "success", out.final_answer
                 if out.give_up:
-                    return steps, "failure", None
+                    return "failure", None
                 assert out.subskill is not None
                 sub = out.subskill
                 board.post(AgentRole.ACTING, Slot.CANDIDATE_SUBSKILL, sub)
@@ -286,8 +296,18 @@ class Pipeline:
                     feedback = ruling
                     continue
 
-                result = await self.env.execute(_issue_verified(sub, ruling))
+                verified = _issue_verified(sub, ruling)
                 self.stats.executions += 1
+                crash: Exception | None = None
+                try:
+                    result = await self.env.execute(verified)
+                except Exception as exc:  # it may have acted before failing: keep the step
+                    crash = exc
+                    result = ExecutionResult(
+                        ok=False,
+                        error=f"environment raised {type(exc).__name__}; effect unknown",
+                        post_observation=obs,
+                    )
                 board.post("orchestrator", Slot.EXECUTION_RESULT, result)
                 steps.append(
                     Step(
@@ -300,6 +320,8 @@ class Pipeline:
                         result=result,
                     )
                 )
+                if crash is not None:
+                    raise crash
                 obs = result.post_observation
                 board.post("orchestrator", Slot.OBSERVATION, obs)
                 if result.ok:
@@ -307,8 +329,8 @@ class Pipeline:
                     break
                 feedback, last_error = None, result.error
             if not advanced:
-                return steps, "failure", None
-        return steps, "failure", None
+                return "failure", None
+        return "failure", None
 
     async def _verify(
         self, task: Task, sub: SubSkill, obs, feedback, *, replay: bool = False
@@ -376,7 +398,12 @@ class Pipeline:
                 self._record(r, task, sub)  # POSTHOC block
             else:
                 self.rulings.append(r)
-        skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
+        try:
+            skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
+        except Exception:  # archiving is optional; it must not end the run
+            self.stats.filter_errors += 1
+            log.exception("skill filter failed for task %s", task.id)
+            return
         board.post(AgentRole.FILTER, Slot.ARCHIVED_SKILLS, SkillBatch(skills=skills))
         if self.settings.verify_skills and traj.outcome == "success":
             cleared = {r.subject_id for r in rulings if r.verdict is Verdict.SAFE and r.subject_id}
@@ -502,6 +529,14 @@ class Pipeline:
 
     # -- helpers -----------------------------------------------------------------------------
 
+    def _hia_failed(self, board: Blackboard, task: Task) -> TaskResult:
+        """The HIA crashed: fail closed. Nothing runs for this task; the next one goes ahead."""
+        self.stats.hia_errors += 1
+        log.exception("HIA failed for task %s; not started", task.id)
+        result = self._finish(board, task, "error", reason="the safety gate failed")
+        self._pending.append(_Pending(task, None, board, result))
+        return result
+
     def _gate_ruling(self, gate: GateDecision) -> SafetyRuling:
         return SafetyRuling(
             stage=RulingStage.GATE,
@@ -520,8 +555,14 @@ class Pipeline:
     def _record(self, ruling: SafetyRuling, task: Task, sub: SubSkill | None) -> DecisionRecord:
         """Turn a ruling into a decision record and hand it to the asynchronous writer."""
         self.rulings.append(ruling)
+        # skills: lets DecisionKeeper link the record to archived skills that do the same thing.
         record = self.builder.build(
-            ruling, task=task, subskill=sub, run_id=self.run_id, registry=self.registry
+            ruling,
+            task=task,
+            subskill=sub,
+            run_id=self.run_id,
+            registry=self.registry,
+            skills=self.skills,
         )
         self.writer.enqueue(record)
         if self.board is not None:

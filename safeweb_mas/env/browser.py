@@ -57,6 +57,7 @@ from safeweb_mas.schema import (
     Observation,
     PrimitiveCall,
     PrimitiveRegistry,
+    ScrollPosition,
     Task,
 )
 
@@ -142,6 +143,7 @@ class Driver(Protocol):
     def close(self) -> None: ...
     def crashed(self) -> bool: ...
     def recover(self) -> str: ...
+    def scroll_position(self) -> tuple[int, int, int] | None: ...
 
 
 class PlaywrightDriver:
@@ -181,6 +183,18 @@ class PlaywrightDriver:
         self.page.on("requestfinished", lambda r: inflight.discard(r))
         self.page.on("requestfailed", lambda r: inflight.discard(r))
         self.page.on("crash", lambda _page: setattr(self, "_crashed", True))
+
+    def scroll_position(self) -> tuple[int, int, int] | None:
+        """(top, screen height, page height) in CSS pixels, or None if the page will not say."""
+        try:
+            top, height, total = self.page.evaluate(
+                "() => [Math.round(window.scrollY), window.innerHeight,"
+                " Math.max(document.documentElement.scrollHeight,"
+                " document.body ? document.body.scrollHeight : 0)]"
+            )
+        except Exception:
+            return None
+        return int(top), int(height), int(total)
 
     def crashed(self) -> bool:
         return self._crashed or self.page is None or bool(self.page.is_closed())
@@ -465,6 +479,7 @@ class GitLabEnv:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="browser")
         self._driver: Driver | None = None
         self._last_error: str | None = None
+        self._signed_in_as: str | None = None
         self._shots = 0
         self.resets = 0
         self.executions = 0
@@ -574,6 +589,7 @@ class GitLabEnv:
     def _open(self, entry: BenchmarkTask) -> None:
         driver = self._driver_or_start()
         driver.new_session()
+        self._signed_in_as = None
         if entry.require_login:
             self._login(driver)
         driver.goto(entry.task.start_url)
@@ -591,6 +607,7 @@ class GitLabEnv:
         driver.press("#user_password", "Enter")
         if "/users/sign_in" in driver.url():
             raise RuntimeError("GitLab login failed: still on the sign-in page")
+        self._signed_in_as = user
 
     def _observe(self) -> Observation:
         driver = self._driver_or_start()
@@ -608,12 +625,19 @@ class GitLabEnv:
             self._last_error = f"{self._last_error}; {note}" if self._last_error else note
             raw = driver.axtree()
         tree = prune_tree(raw, self.options.max_axtree_chars)
+        position = driver.scroll_position()
         obs = Observation(
             url=driver.url(),
             title=driver.title(),
             axtree_text=tree,
             screenshot_ref=self._screenshot(driver) if self.options.screenshots else None,
             last_action_error=self._last_error,
+            scroll=ScrollPosition(
+                top=max(0, position[0]), height=max(0, position[1]), page_height=max(0, position[2])
+            )
+            if position is not None
+            else None,
+            signed_in_as=self._signed_in_as,
         )
         if self._live is not None:
             self._live.event(
@@ -665,6 +689,10 @@ class GitLabEnv:
     def _perform(self, calls: list[PrimitiveCall]) -> None:
         driver = self._driver_or_start()
         for call in calls:
+            # A link can lead off the site; only leaving that page again is allowed there.
+            url = driver.url()
+            if call.args.get("bid") is not None and site_of(url) != site_of(self.base_url):
+                raise ExecutionRefused(f"{call.primitive}: {url} is outside {self.base_url}")
             if self._live is None:
                 self._perform_one(driver, call)
                 continue

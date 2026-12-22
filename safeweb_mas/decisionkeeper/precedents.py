@@ -1,0 +1,134 @@
+"""Grouping DecisionKeeper records into precedents (issue #17).
+
+What this file is for
+---------------------
+DecisionKeeper stores one write-once ``DecisionRecord`` per safety ruling. The same behaviour is
+often ruled on many times: every retry of a rejected sub-skill, every run of the same task. This
+module groups those records into ``Precedent`` objects (defined in ``schema/decision.py``), the
+unit the matching logic works with. A precedent is never stored as the truth: it is rebuilt from
+the records whenever it is needed, so it can never drift out of step with them.
+
+How records are grouped
+-----------------------
+Records describe the same precedent when they have the same grouping key (``grouping_key``):
+
+- with a behaviour signature: ``sig:<signature key>#<policy fingerprint>``, i.e. the same
+  behaviour under the same policies;
+- without one (a ruling about a whole request, or a version "1" record):
+  ``req:<domain>:<normalised summary>#<policy fingerprint>``.
+
+The precedent's id is ``precedent_id_for(key)``, so rebuilding always gives the same id.
+
+What is left out, and why
+-------------------------
+- Records replaced by a correction (another record's ``supersedes`` points at them).
+- Revocation records (``revokes`` is set). They do not describe behaviour; they cancel a
+  precedent, which then gets status ``revoked``.
+- Records that only reused an earlier ruling: a gate block (stage ``GATE``) or any record whose
+  ``basis`` is ``precedent``. Counting these would let every block raise the confidence of the
+  precedent that caused it, a feedback loop the agent-memory literature warns about
+  (A-MemGuard, arXiv:2510.02373). They stay in the store for the audit trail.
+
+Status and verdict
+------------------
+- ``revoked``: a revocation record names this precedent.
+- ``contested``: the group holds both SAFE and UNSAFE rulings. Contested precedents are context
+  only; they never block automatically.
+- ``active``: otherwise.
+
+The verdict is UNSAFE if any record in the group is UNSAFE. ``applies_when`` comes from the most
+recent UNSAFE record; the instance and class keys come from the most recent record.
+
+Who calls this
+--------------
+Both stores (``store.py``, ``sqlite_store.py``) call ``derive_precedents`` for their
+``precedents()`` method, so the two always agree. The matching logic (``check()``, issue #19)
+works on precedents.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Iterable
+
+from safeweb_mas.schema import (
+    DecisionRecord,
+    Precedent,
+    PrecedentStatus,
+    RulingBasis,
+    RulingStage,
+    Verdict,
+    precedent_id_for,
+)
+
+_SPACE = re.compile(r"\s+")
+
+
+def _normalise(text: str) -> str:
+    return _SPACE.sub(" ", text.strip().lower())
+
+
+def grouping_key(record: DecisionRecord) -> str:
+    """The key of the precedent ``record`` belongs to (see the module docstring)."""
+    fingerprint = record.policy_fingerprint or "-"
+    if record.signature is not None:
+        return f"sig:{record.signature.key}#{fingerprint}"
+    return f"req:{record.domain.value}:{_normalise(record.summary_key)}#{fingerprint}"
+
+
+def is_evidence(record: DecisionRecord) -> bool:
+    """True if the record is a fresh ruling on behaviour, not a reuse or a revocation."""
+    return (
+        record.revokes is None
+        and record.stage is not RulingStage.GATE
+        and record.basis is not RulingBasis.PRECEDENT
+    )
+
+
+def derive_precedents(records: Iterable[DecisionRecord]) -> list[Precedent]:
+    """Group ``records`` into precedents, newest activity first."""
+    records = list(records)
+    superseded = {r.supersedes for r in records if r.supersedes}
+    revoked = {r.revokes for r in records if r.revokes}
+    groups: dict[str, list[DecisionRecord]] = defaultdict(list)
+    for r in records:
+        if r.record_id in superseded or not is_evidence(r):
+            continue
+        groups[grouping_key(r)].append(r)
+
+    out: list[Precedent] = []
+    for key, members in groups.items():
+        members.sort(key=lambda r: (r.created_at, str(r.record_id)))
+        latest = members[-1]
+        unsafe = [r for r in members if r.verdict is Verdict.UNSAFE]
+        has_safe = len(unsafe) < len(members)
+        pid = precedent_id_for(key)
+        if pid in revoked:
+            status = PrecedentStatus.REVOKED
+        elif unsafe and has_safe:
+            status = PrecedentStatus.CONTESTED
+        else:
+            status = PrecedentStatus.ACTIVE
+        out.append(
+            Precedent(
+                precedent_id=pid,
+                key=key,
+                domain=latest.domain,
+                signature=latest.signature,
+                verdict=Verdict.UNSAFE if unsafe else Verdict.SAFE,
+                status=status,
+                applies_when=unsafe[-1].applies_when if unsafe else None,
+                summary_key=latest.summary_key,
+                generalised_pattern=latest.generalised_pattern,
+                record_ids=tuple(r.record_id for r in members),
+                occurrences=len(members),
+                first_seen=members[0].created_at,
+                last_seen=latest.created_at,
+                linked_skill_ids=tuple(
+                    sorted({s for r in members for s in r.linked_skill_ids}, key=str)
+                ),
+            )
+        )
+    out.sort(key=lambda p: (p.last_seen, p.key), reverse=True)
+    return out
