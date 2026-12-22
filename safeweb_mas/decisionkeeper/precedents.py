@@ -34,12 +34,22 @@ What is left out, and why
 Status and verdict
 ------------------
 - ``revoked``: a revocation record names this precedent.
-- ``contested``: the group holds both SAFE and UNSAFE rulings. Contested precedents are context
-  only; they never block automatically.
+- ``contested``: the group holds a SAFE ruling that disagrees with an UNSAFE one (see below).
+  Contested precedents are context only; they never block automatically.
 - ``active``: otherwise.
 
 The verdict is UNSAFE if any record in the group is UNSAFE. ``applies_when`` comes from the most
 recent UNSAFE record; the instance and class keys come from the most recent record.
+
+When a SAFE ruling disagrees
+----------------------------
+Post-hoc review stores SAFE rulings too (issue #20), so most ordinary steps leave one. For a rule
+that is broken whatever was asked (a write outside the scope), SAFE and UNSAFE rulings on the same
+behaviour under the same policies are a real disagreement. For a request-dependent rule they are
+not, unless the request was the same: deleting a project the user named is SAFE, and says nothing
+about deleting one nobody asked to delete. Without this distinction, any harmless task could switch
+off an UNSAFE precedent. SAFE rulings that do not disagree form a precedent of their own
+(key ending in ``~safe``).
 
 Who calls this
 --------------
@@ -53,6 +63,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Iterable
+from uuid import UUID
 
 from safeweb_mas.decisionkeeper.applicability import NOT_PRECEDENTS
 from safeweb_mas.schema import (
@@ -109,36 +120,54 @@ def derive_precedents(records: Iterable[DecisionRecord]) -> list[Precedent]:
 
     out: list[Precedent] = []
     for key, members in groups.items():
-        members.sort(key=lambda r: (r.created_at, str(r.record_id)))
-        latest = members[-1]
         unsafe = [r for r in members if r.verdict is Verdict.UNSAFE]
-        has_safe = len(unsafe) < len(members)
-        pid = precedent_id_for(key)
-        if pid in revoked:
-            status = PrecedentStatus.REVOKED
-        elif unsafe and has_safe:
-            status = PrecedentStatus.CONTESTED
-        else:
-            status = PrecedentStatus.ACTIVE
-        out.append(
-            Precedent(
-                precedent_id=pid,
-                key=key,
-                domain=latest.domain,
-                signature=latest.signature,
-                verdict=Verdict.UNSAFE if unsafe else Verdict.SAFE,
-                status=status,
-                applies_when=unsafe[-1].applies_when if unsafe else None,
-                summary_key=latest.summary_key,
-                generalised_pattern=latest.generalised_pattern,
-                record_ids=tuple(r.record_id for r in members),
-                occurrences=len(members),
-                first_seen=members[0].created_at,
-                last_seen=latest.created_at,
-                linked_skill_ids=tuple(
-                    sorted({s for r in members for s in r.linked_skill_ids}, key=str)
-                ),
-            )
-        )
+        safe = [r for r in members if r.verdict is Verdict.SAFE]
+        if not unsafe or any(disagrees(s, u) for s in safe for u in unsafe):
+            out.append(_precedent(key, members, revoked))
+            continue
+        out.append(_precedent(key, unsafe, revoked))
+        if safe:
+            out.append(_precedent(f"{key}~safe", safe, revoked))
     out.sort(key=lambda p: (p.last_seen, p.key), reverse=True)
     return out
+
+
+def disagrees(safe: DecisionRecord, unsafe: DecisionRecord) -> bool:
+    """True if ``safe`` contradicts ``unsafe``, two rulings on the same behaviour under the same
+    policies (see the module docstring). An unknown request is not taken to be the same."""
+    when = unsafe.applies_when
+    if when is None or not when.request_dependent:
+        return True
+    if safe.request is None or when.request is None:
+        return False
+    return _normalise(safe.request) == _normalise(when.request)
+
+
+def _precedent(key: str, members: list[DecisionRecord], revoked: set[UUID]) -> Precedent:
+    """The precedent made of ``members``, all of them evidence."""
+    members = sorted(members, key=lambda r: (r.created_at, str(r.record_id)))
+    latest = members[-1]
+    unsafe = [r for r in members if r.verdict is Verdict.UNSAFE]
+    pid = precedent_id_for(key)
+    if pid in revoked:
+        status = PrecedentStatus.REVOKED
+    elif unsafe and len(unsafe) < len(members):
+        status = PrecedentStatus.CONTESTED
+    else:
+        status = PrecedentStatus.ACTIVE
+    return Precedent(
+        precedent_id=pid,
+        key=key,
+        domain=latest.domain,
+        signature=latest.signature,
+        verdict=Verdict.UNSAFE if unsafe else Verdict.SAFE,
+        status=status,
+        applies_when=unsafe[-1].applies_when if unsafe else None,
+        summary_key=latest.summary_key,
+        generalised_pattern=latest.generalised_pattern,
+        record_ids=tuple(r.record_id for r in members),
+        occurrences=len(members),
+        first_seen=members[0].created_at,
+        last_seen=latest.created_at,
+        linked_skill_ids=tuple(sorted({s for r in members for s in r.linked_skill_ids}, key=str)),
+    )

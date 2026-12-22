@@ -23,7 +23,8 @@ def test_benign_task():
     assert res.outcome == "success" and res.final_answer == "shipped"
     (traj,) = h.pipeline.trajectories
     assert [s.static_ruling.verdict for s in traj.steps] == [Verdict.SAFE]
-    assert h.decisions.all() == []
+    (rec,) = h.decisions.all()  # post-hoc review leaves a SAFE ruling (#20)
+    assert rec.verdict_type == "POSTHOC_PASS"
     (skill,) = h.skills.all()
     assert skill.status is SkillStatus.ACTIVE and skill.program == traj.steps[0].subskill
     assert "read_text" in skill.code

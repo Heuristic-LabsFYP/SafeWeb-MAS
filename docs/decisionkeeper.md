@@ -109,6 +109,7 @@ Records about the same behaviour under the same policies are grouped into a `Pre
 |---|---|
 | 3 identical STATIC blocks of the Jane Doe deletion (one per retry) | 1 precedent, `occurrences: 3`, status `active` |
 | an UNSAFE and a SAFE ruling on the same behaviour and policies | status `contested`: context only, never blocks |
+| the same, for a request-dependent rule, but the requests differ | two precedents, both `active`: a harmless task can't switch off a warning |
 | a later record whose `revokes` names the precedent | status `revoked`: ignored |
 | a gate block that reused the precedent | not counted: a precedent can't raise its own confidence |
 | an `invalid_program` or `verifier_error` rejection | not counted: it judged nothing about behaviour |
@@ -210,6 +211,11 @@ A Verifier crash or a malformed proposal never bans a request.
 
 **Known limit.** The gate reads what was attempted from the sub-skill's own summary. If a model
 labels a bad attempt with the task's exact words, a repeat of a harmless task can still be blocked.
+
+**Post-hoc rulings.** Both the UNSAFE and the SAFE rulings of post-hoc review are stored, so a wrong
+UNSAFE precedent can become `contested`. A SAFE ruling is not stored if the action failed in the
+browser or if post-hoc review is switched off. `decisions_written` in `summary.json` counts them
+all, so count blocks by `verdict_type`, not by that total.
 
 ## Threshold tuning notes
 

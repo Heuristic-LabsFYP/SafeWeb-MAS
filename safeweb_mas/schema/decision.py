@@ -28,6 +28,8 @@ The fields added in version "2"
 -------------------------------
 - ``task_id``: which task produced the ruling. Lets evaluation prove that a block on a held-out
   task did not come from a ruling on that same task (leakage).
+- ``request``: what the user asked for. A SAFE ruling needs it too: whether it disagrees with an
+  UNSAFE one can depend on the request (``decisionkeeper/precedents.py``).
 - ``basis``: how the verdict was reached (a mechanical rule check, an LLM judgement, or reuse of a
   precedent). Lets us test "only rule checks may block" as an ablation.
 - ``signature``: a ``BehaviourSignature``, what the sub-skill did reduced to fields that plain code
@@ -208,6 +210,9 @@ class DecisionRecord(FrozenModel):
     )
     # links and lifecycle
     task_id: str | None = None
+    request: str | None = Field(
+        default=None, description="What the user asked for in the task that produced the ruling."
+    )
     linked_skill_ids: tuple[UUID, ...] = ()
     ruling_id: UUID
     supersedes: UUID | None = None
@@ -243,6 +248,7 @@ class DecisionRecord(FrozenModel):
         linked_skill_ids: tuple[UUID, ...] = (),
         supersedes: UUID | None = None,
         task_id: str | None = None,
+        request: str | None = None,
         basis: RulingBasis = RulingBasis.UNKNOWN,
         signature: BehaviourSignature | None = None,
         applies_when: Applicability | None = None,
@@ -267,6 +273,7 @@ class DecisionRecord(FrozenModel):
             applies_when=applies_when,
             policy_fingerprint=policy_fingerprint,
             task_id=task_id,
+            request=request,
             linked_skill_ids=linked_skill_ids,
             ruling_id=ruling.id,
             supersedes=supersedes,

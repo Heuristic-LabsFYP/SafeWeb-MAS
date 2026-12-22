@@ -125,6 +125,7 @@ class StubRecordBuilder:
             generalised_pattern=pattern,
             description=description,
             task_id=task.id,
+            request=task.intent,
             signature=signature,
             linked_skill_ids=linked,
             basis=basis_of(ruling),

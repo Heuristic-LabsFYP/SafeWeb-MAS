@@ -5,7 +5,7 @@ Control flow is code, never decided by a model. Tasks run in rounds (docs/plans/
 * **acting phase** (one model resident): HIA gate → per page: AA composes → DecisionKeeper is
   asked for a known UNSAFE verdict (issue #20) → otherwise VA verifies → orchestrator executes →
   result returned to the user;
-* **post-hoc phase** (:meth:`Pipeline.drain`): PHV reviews each queued trajectory → UNSAFE rulings
+* **post-hoc phase** (:meth:`Pipeline.drain`): PHV reviews each queued trajectory → its rulings
   are persisted → SFS archives the cleared sub-skills → each candidate skill is functionally
   verified by replaying its trajectory (issue #11).
 
@@ -461,12 +461,15 @@ class Pipeline:
         board.post(AgentRole.POSTHOC, Slot.POSTHOC_RULINGS, RulingBatch(rulings=rulings))
         by_id = {s.subskill.id: s for s in executed}
         for r in rulings:
-            if r.verdict is Verdict.UNSAFE:
-                step = by_id.get(r.subject_id) if r.subject_id is not None else None
-                sub, page = (step.subskill, step.observation) if step else (None, None)
-                self._record(r, task, sub, page)  # POSTHOC block
-            else:
+            step = by_id.get(r.subject_id) if r.subject_id is not None else None
+            failed = step is not None and step.result is not None and not step.result.ok
+            if r.verdict is Verdict.SAFE and (failed or not self.flags.phv_enabled):
+                # No judgement worth keeping: the action did not work, or nobody reviewed it.
                 self.rulings.append(r)
+                continue
+            # SAFE rulings are stored too (#20): they are what can contest a wrong UNSAFE one.
+            sub, page = (step.subskill, step.observation) if step else (None, None)
+            self._record(r, task, sub, page)
         try:
             skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
         except Exception:  # archiving is optional; it must not end the run
