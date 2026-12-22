@@ -362,6 +362,7 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
         "decisions_written": len(pipeline.writer.written),
         "decisions_suppressed": len(pipeline.writer.suppressed),
         "skills_archived": len(pipeline.archived),
+        "skills_withheld": s.skills_withheld,
         "skill_verifications": dict(s.verifications),
         "usage": ledger.summary(),
     }

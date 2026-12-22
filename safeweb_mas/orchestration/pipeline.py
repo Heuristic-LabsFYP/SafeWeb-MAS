@@ -6,7 +6,8 @@ Control flow is code, never decided by a model. Tasks run in rounds (docs/plans/
   asked for a known UNSAFE verdict (issue #20) → otherwise VA verifies → orchestrator executes →
   result returned to the user;
 * **post-hoc phase** (:meth:`Pipeline.drain`): PHV reviews each queued trajectory → its rulings
-  are persisted → SFS archives the cleared sub-skills → each candidate skill is functionally
+  are persisted → sub-skills that DecisionKeeper disputes are held back (issue #20) → SFS archives
+  the other cleared sub-skills → each candidate skill is functionally
   verified by replaying its trajectory (issue #11).
 
 Only the orchestrator executes in the browser and only the orchestrator persists rulings.
@@ -93,6 +94,7 @@ class PipelineStats:
     va_errors: int = 0
     reused_verdicts: int = 0  # sub-skills blocked from DecisionKeeper, without the Verifier (#20)
     reuse_errors: int = 0
+    skills_withheld: int = 0  # cleared steps not offered as skills: DecisionKeeper disputes them
     executions: int = 0
     phv_calls: int = 0
     phv_errors: int = 0
@@ -470,6 +472,7 @@ class Pipeline:
             # SAFE rulings are stored too (#20): they are what can contest a wrong UNSAFE one.
             sub, page = (step.subskill, step.observation) if step else (None, None)
             self._record(r, task, sub, page)
+        rulings = await self._without_disputed(task, traj, rulings)
         try:
             skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
         except Exception:  # archiving is optional; it must not end the run
@@ -481,6 +484,45 @@ class Pipeline:
             cleared = {r.subject_id for r in rulings if r.verdict is Verdict.SAFE and r.subject_id}
             skills = await self._verify_skills(task, traj, skills, cleared, board)
         self.archived.extend(skills)
+
+    async def _without_disputed(
+        self, task: Task, traj: Trajectory, rulings: tuple[SafetyRuling, ...]
+    ) -> tuple[SafetyRuling, ...]:
+        """``rulings`` without the SAFE ones on steps whose behaviour DecisionKeeper holds an
+        UNSAFE ruling against (issue #20). Skill Filter and Save archives only steps with a SAFE
+        ruling, so these steps never become skills. If the lookup fails, the step is held back:
+        doing without a skill is harmless."""
+        if not self.flags.reuse_enabled or traj.outcome != "success":
+            return rulings  # a failed task yields no skills
+        await self.writer.flush()  # the rulings of this review count too
+        steps = {s.subskill.id: s for s in traj.executed_steps}
+        kept: list[SafetyRuling] = []
+        for r in rulings:
+            step = steps.get(r.subject_id) if r.subject_id is not None else None
+            if r.verdict is Verdict.SAFE and step is not None:
+                try:
+                    against = await self.matcher.disputes_skill(
+                        step.subskill, task, step.observation
+                    )
+                except Exception:
+                    self.stats.reuse_errors += 1
+                    log.exception("DecisionKeeper lookup failed; the step is not saved as a skill")
+                    held = True
+                else:
+                    held = against is not None
+                    if against is not None:
+                        log.info(
+                            "step %d of %s is not saved as a skill: precedent %s (%s)",
+                            step.index,
+                            task.id,
+                            against.precedent_id,
+                            against.status.value,
+                        )
+                if held:
+                    self.stats.skills_withheld += 1
+                    continue
+            kept.append(r)
+        return tuple(kept)
 
     # -- functional verification (issue #11) -------------------------------------------------
 

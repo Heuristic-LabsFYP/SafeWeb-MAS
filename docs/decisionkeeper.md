@@ -217,6 +217,17 @@ UNSAFE precedent can become `contested`. A SAFE ruling is not stored if the acti
 browser or if post-hoc review is switched off. `decisions_written` in `summary.json` counts them
 all, so count blocks by `verdict_type`, not by that total.
 
+**Before a skill is saved.** `Pipeline._without_disputed` calls `disputes_skill` for every step that
+post-hoc review cleared. If an UNSAFE precedent covers the step (same behaviour, still applies, and
+the same request for a request-dependent rule), the step is not offered to Skill Filter and Save.
+A `contested` precedent counts here, although it never blocks a step: the task may go ahead, but a
+disputed behaviour should not be passed on to later tasks. If the lookup fails, the step is held
+back too. `summary.json` reports `skills_withheld`. `reuse_enabled` switches this off as well.
+
+A held-back step is left out when the trajectory's other skills are replayed (#11), like a step
+that review ruled UNSAFE. A skill saved *before* the UNSAFE ruling was made stays in the archive;
+every use of it still goes through the check before the Verifier, and the Verifier.
+
 ## Threshold tuning notes
 
 `Thresholds` has two values: `strong` (request match needed to block, together with the other

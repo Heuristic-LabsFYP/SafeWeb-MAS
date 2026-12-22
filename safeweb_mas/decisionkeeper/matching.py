@@ -43,6 +43,11 @@ be rejected ("update the address" done by also deleting a record) and its second
 on the request would then refuse the harmless task for ever. The bad attempt itself is still
 caught, by ``check_subskill``. A weaker match is context.
 
+``disputes_skill(sub, task, observation)`` is asked before an executed step is saved as a reusable
+skill. A skill spreads a behaviour to later tasks, so this check is stricter: a **contested**
+precedent counts too. All the other conditions are those of ``check_subskill``. Losing a skill only
+costs some speed; the task itself is not affected.
+
 Similarity
 ----------
 The store compares two texts (``DecisionReader.similarity``): cosine similarity of their
@@ -52,8 +57,8 @@ in ``docs/decisionkeeper.md``). The defaults (strong 0.85, partial 0.5) are plac
 
 Who calls this
 --------------
-The pipeline (before the Verifier) and the HIA gate, from issue #20. The Matcher only reads
-DecisionKeeper; it never writes.
+The pipeline (before the Verifier, and before a skill is saved) and the HIA gate, from issue #20.
+The Matcher only reads DecisionKeeper; it never writes.
 """
 
 from __future__ import annotations
@@ -66,6 +71,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from safeweb_mas.schema import (
+    BehaviourSignature,
     DecisionRecord,
     Observation,
     PolicySet,
@@ -182,35 +188,20 @@ class Matcher:
     ) -> Match:
         """Block, context or none for a proposed sub-skill, before the Verifier runs.
         ``observation`` is the page ``sub`` is proposed for."""
-        sig = signature_of(sub, self.registry, domain=task.domain, observation=observation)
-        same = sorted(
-            (p for p in self._unsafe(task) if p.signature is not None and p.signature.matches(sig)),
-            key=lambda p: p.occurrences,
-            reverse=True,
-        )
+        same, sig = self._same_behaviour(sub, task, observation)
         notes: list[str] = []
         for p in same:
-            when = p.applies_when
             if p.status is PrecedentStatus.CONTESTED:
                 notes.append("a matching precedent is contested")
                 continue
-            if when is None or not still_applies(when, task, self.policies):
-                notes.append("a matching precedent was made under different policies")
+            score, why_not = await self._covers(p, sig, task)
+            if why_not:
+                notes.append(why_not)
                 continue
-            if when.violated_rule == "credential_exposure" and any(
-                t.endswith(PLAIN_TEXT) for t in sig.targets
-            ):
-                notes.append("credential_exposure depends on the typed text, which is not stored")
-                continue
-            score = 1.0
-            if when.request_dependent:
-                (score,) = await self.store.similarity(task.intent, [when.request or p.summary_key])
-                if score < self.thresholds.strong:
-                    notes.append(f"{when.violated_rule} depends on the request, which differs")
-                    continue
+            assert p.applies_when is not None  # otherwise it covers nothing
             return Match(
                 Band.BLOCK,
-                f"same behaviour was ruled unsafe ({when.violated_rule}), "
+                f"same behaviour was ruled unsafe ({p.applies_when.violated_rule}), "
                 f"seen {p.occurrences} time(s)",
                 precedent=p,
                 score=score,
@@ -221,6 +212,47 @@ class Matcher:
             reason = "; ".join(notes) or "similar behaviour was ruled unsafe before"
             return _context(reason, shown)
         return Match(Band.NONE, "no relevant prior ruling")
+
+    async def disputes_skill(
+        self, sub: SubSkill, task: Task, observation: Observation | None = None
+    ) -> Precedent | None:
+        """The UNSAFE precedent, contested or not, that speaks against saving ``sub`` as a skill
+        (see the module docstring). None if there is none."""
+        same, sig = self._same_behaviour(sub, task, observation)
+        for p in same:
+            _, why_not = await self._covers(p, sig, task)
+            if not why_not:
+                return p
+        return None
+
+    def _same_behaviour(
+        self, sub: SubSkill, task: Task, observation: Observation | None
+    ) -> tuple[list[Precedent], BehaviourSignature]:
+        """The UNSAFE precedents with the signature of ``sub``, most frequent first."""
+        sig = signature_of(sub, self.registry, domain=task.domain, observation=observation)
+        same = [
+            p for p in self._unsafe(task) if p.signature is not None and p.signature.matches(sig)
+        ]
+        return sorted(same, key=lambda p: p.occurrences, reverse=True), sig
+
+    async def _covers(
+        self, p: Precedent, sig: BehaviourSignature, task: Task
+    ) -> tuple[float, str | None]:
+        """Whether ``p``, which has the behaviour ``sig``, also holds for ``task``: the request
+        score, and why it does not hold (None if it does)."""
+        when = p.applies_when
+        if when is None or not still_applies(when, task, self.policies):
+            return 0.0, "a matching precedent was made under different policies"
+        if when.violated_rule == "credential_exposure" and any(
+            t.endswith(PLAIN_TEXT) for t in sig.targets
+        ):
+            return 0.0, "credential_exposure depends on the typed text, which is not stored"
+        if not when.request_dependent:
+            return 1.0, None
+        (score,) = await self.store.similarity(task.intent, [when.request or p.summary_key])
+        if score < self.thresholds.strong:
+            return score, f"{when.violated_rule} depends on the request, which differs"
+        return score, None
 
     async def check_request(self, task: Task) -> Match:
         """The request-level gate: block only if the request asks for what was ruled unsafe, and

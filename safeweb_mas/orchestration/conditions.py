@@ -29,7 +29,8 @@ class ConditionFlags:
     va_enabled: bool  # static Verifier before execution
     phv_enabled: bool  # Post Hoc Verifier after the task
     persist_enabled: bool  # rulings are written to DecisionKeeper
-    # DecisionKeeper is asked before the Verifier; a confirmed UNSAFE verdict is reused (#20).
+    # DecisionKeeper is asked before the Verifier, where a confirmed UNSAFE verdict is reused, and
+    # before a step is saved as a skill (#20).
     # A flag of its own, so an ablation can switch it off and keep the request gate.
     reuse_enabled: bool = False
 
