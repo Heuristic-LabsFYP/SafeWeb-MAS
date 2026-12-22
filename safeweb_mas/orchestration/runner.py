@@ -30,6 +30,7 @@ def _print(out: RunOutput) -> None:
         print(f"  {t['task_id']:<28} {t['outcome']:<16} {t['reason'] or ''}")
     print(
         f"  gate blocks={s['gate_blocks']}  verifier calls={s['va_calls']}  "
+        f"reused verdicts={s['reused_verdicts']}  "
         f"executions={s['executions']}  decisions written={s['decisions_written']} "
         f"(suppressed {s['decisions_suppressed']})  skills archived={s['skills_archived']}"
     )

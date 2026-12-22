@@ -15,6 +15,7 @@ from safeweb_mas.schema import (
     ActionSequenceEvidence,
     AgentRole,
     Observation,
+    Precedent,
     RulingStage,
     SafetyRuling,
     SubSkill,
@@ -33,6 +34,9 @@ class VerifyInput:
     subskill: SubSkill
     observation: Observation
     feedback: SafetyRuling | None = None
+    # Earlier UNSAFE cases that resemble this one but do not settle it (DecisionKeeper, #20).
+    # Context only. Their text may quote web pages: fence it as untrusted in a prompt.
+    precedents: tuple[Precedent, ...] = ()
 
 
 class VerifierAgent(Agent[VerifyInput, SafetyRuling]):

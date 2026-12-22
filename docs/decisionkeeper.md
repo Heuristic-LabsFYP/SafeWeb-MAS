@@ -184,6 +184,25 @@ The test-case table is in `tests/decisionkeeper/test_matching.py`:
 | request gate: same request, deletion allowed | context |
 | request gate: reworded request, word overlap / embeddings | none / block |
 
+## In the pipeline
+
+In the persistent condition, `Pipeline._consult` calls `check_subskill` for every proposed
+sub-skill, **before the Verifier** (#20):
+
+| Answer | What happens |
+|---|---|
+| block | The earlier UNSAFE verdict is reused with its reason, and the Verifier is not called |
+| context | The Verifier decides; the earlier cases are in `VerifyInput.precedents` |
+| none, or the lookup failed | The Verifier decides as usual |
+
+A SAFE history never skips the Verifier. Reused verdicts are stored with `basis: precedent`, so
+they never count as new evidence. `summary.json` reports them as `reused_verdicts`, and lookup
+failures as `agent_errors.decisionkeeper`. The `reuse_enabled` flag switches the check off for an
+ablation.
+
+The HIA's request gate does not use `check_request` yet: it still blocks on wording alone, whatever
+the new task's policies are.
+
 ## Threshold tuning notes
 
 `Thresholds` has two values: `strong` (request match needed to block, together with the other

@@ -80,4 +80,4 @@ def test_summary_reports_agent_errors(tmp_path):
     assert main(["run", "--out", str(tmp_path), "--task", "dev/benign"]) == 0
     (path,) = tmp_path.glob("*/*/summary.json")
     errors = json.loads(path.read_text())["agent_errors"]
-    assert errors == {"hia": 0, "verifier": 0, "posthoc": 0, "filter": 0}
+    assert errors == {"hia": 0, "verifier": 0, "decisionkeeper": 0, "posthoc": 0, "filter": 0}
