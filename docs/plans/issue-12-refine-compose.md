@@ -231,7 +231,9 @@ the work and touches code owned by others:
 Both operators run in Skill Filter and Save, after induction, in the post-hoc phase. They return
 their candidates with the induced ones, so `Pipeline._verify_skills` verifies all of them through
 the same path. Concretely:
-- `InducingSFS` gains `refine:` and `compose:` option blocks.
+- A new filter agent, `EvolvingSFS` (`skills/evolve.py`), extends `InducingSFS` with `refine:` and
+  `compose:` option blocks. Refinement runs before induction, so the refined version, not a fresh
+  induced copy, claims the recovery steps.
 - `CAPABILITY_MATRIX[FILTER]` gains `skills_read`. Reading the archive does not let the filter
   execute, approve or write decisions, so the separation of duties holds. `test_capabilities_matrix`
   is updated.
