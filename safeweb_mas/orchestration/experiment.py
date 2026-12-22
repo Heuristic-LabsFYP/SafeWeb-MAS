@@ -289,6 +289,14 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
         "va_calls": s.va_calls,
         "executions": s.executions,
         "phv_calls": s.phv_calls,
+        # Crashes, not judgements: a verifier error is stored as an UNSAFE ruling, so without
+        # these a broken model server would look like a strict verifier.
+        "agent_errors": {
+            "hia": s.hia_errors,
+            "verifier": s.va_errors,
+            "posthoc": s.phv_errors,
+            "filter": s.filter_errors,
+        },
         "rounds": s.rounds,
         "rulings_by_stage": {k: dict(v) for k, v in by_stage.items()},
         "decisions_written": len(pipeline.writer.written),

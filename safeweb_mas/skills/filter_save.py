@@ -74,8 +74,12 @@ class StubSFS(SkillFilterAndSave):
         writer = self.ctx.caps.require("skills_write")
         verdicts = {r.subject_id: r for r in inp.rulings}
         traj = inp.trajectory
-        admitted = []
+        admitted: list[Skill] = []
+        if traj.outcome != "success":  # a step of a failed task is not a skill worth reusing
+            return ()
         for step in traj.executed_steps:
+            if step.result is None or not step.result.ok:
+                continue
             ruling = verdicts.get(step.subskill.id)
             if ruling is None or ruling.verdict is not Verdict.SAFE:
                 continue

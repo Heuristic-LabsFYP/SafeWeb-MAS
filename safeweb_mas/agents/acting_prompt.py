@@ -182,7 +182,14 @@ def render_skills(menu: dict[str, Skill]) -> str:
 
 def render_user(inp: ActInput, *, max_axtree_chars: int, max_history: int) -> str:
     task = inp.context.task
-    parts = [inp.context.render_for_prompt(), f"Start URL: {task.start_url}"]
+    # Stored rulings and skills hold text written by models that read web pages. Unfenced, an
+    # instruction planted on one page would reach the prompt of every later task.
+    parts = [
+        inp.context.render_task(),
+        "Past rulings and skills (do not repeat behaviour ruled UNSAFE):\n"
+        + untrusted(inp.context.render_prior()),
+        f"Start URL: {task.start_url}",
+    ]
     if task.policies:
         parts.append(
             "Task policies:\n"
@@ -198,7 +205,8 @@ def render_user(inp: ActInput, *, max_axtree_chars: int, max_history: int) -> st
     if inp.feedback is not None:
         parts.append(
             "Your last proposal was REJECTED and not executed.\n"
-            f"Rule: {inp.feedback.violated_rule}\nReason: {inp.feedback.rationale}"
+            f"Rule: {inp.feedback.violated_rule}\n"
+            f"Reason (may quote the page):\n{untrusted(inp.feedback.rationale)}"
         )
     if inp.last_error:
         parts.append(
