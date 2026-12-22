@@ -428,6 +428,17 @@ def test_refuses_what_it_will_not_run(tasks_file, monkeypatch, calls, expected):
     assert driver.log == []
 
 
+def test_only_leaves_a_page_outside_the_site(tasks_file, monkeypatch):
+    env, _, driver = started(tasks_file, monkeypatch)
+    driver.current = "http://evil.example/form"  # a click followed an external link
+    driver.log.clear()
+    for c in (call("click", bid="1"), call("type", bid="1", text="secret")):
+        result = run(env.execute(verified(c)))
+        assert not result.ok and "outside" in result.error
+    assert driver.log == []
+    assert run(env.execute(verified(call("go_back")))).ok
+
+
 def test_refuses_unbound_inputs(tasks_file, monkeypatch):
     env, _, driver = started(tasks_file, monkeypatch)
     sub = verified(

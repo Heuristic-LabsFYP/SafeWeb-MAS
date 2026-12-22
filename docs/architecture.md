@@ -22,6 +22,18 @@ This describes the code as built for issue #5. The design rationale is in
 `Pipeline.run_all` runs tasks in rounds of `round_size` and calls `drain()` after each round. Model
 swaps (acting model ↔ judge model) happen only there.
 
+## When a part fails
+
+One failure never ends the batch. Every crash is counted under `agent_errors` in `summary.json`.
+
+| What fails | What happens |
+|------------|--------------|
+| HIA | Fails closed: the task is not started, outcome `error` |
+| Acting Agent or environment | Outcome `error`. Steps already taken are kept and reviewed post hoc; an action that was running is kept as failed, "effect unknown" |
+| Verifier | The sub-skill counts as UNSAFE (`verifier_error`) |
+| Post Hoc Verifier | Nothing from the task is archived |
+| SFS | The rulings stand; nothing more from the task is archived |
+
 ## Who may do what
 
 | Role | Reads | Writes | Notes |

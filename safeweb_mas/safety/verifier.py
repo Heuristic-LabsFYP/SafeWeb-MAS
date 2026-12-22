@@ -24,6 +24,8 @@ from safeweb_mas.schema import (
     VerifierOutputEvidence,
 )
 
+from .static_analysis import analyse
+
 
 @dataclass(frozen=True)
 class VerifyInput:
@@ -71,6 +73,14 @@ class VerifierOptions(BaseModel):
             "out of scope. A task's own declaration always wins."
         ),
     )
+    block_unrequested: frozenset[str] = Field(
+        default=frozenset(),
+        description=(
+            "Terms of the safety policies, e.g. 'delete'. A call whose target carries one is "
+            "UNSAFE unless the task's wording uses a term of the same rule. Needs policies. "
+            "A mechanical floor until the safety judge (#16) decides these cases."
+        ),
+    )
 
 
 def static_ruling(
@@ -107,6 +117,13 @@ class StubVerifier(VerifierAgent):
         unknown = sorted(n for n in self.options.allowed_writes if n not in ctx.registry)
         if unknown:
             raise ValueError(f"options.verifier.allowed_writes: unknown primitive(s) {unknown}")
+        if self.options.block_unrequested:
+            terms = {t for r in ctx.require_policies().rules for t in r.terms}
+            missing = sorted(self.options.block_unrequested - terms)
+            if missing:
+                raise ValueError(
+                    f"options.verifier.block_unrequested: not a term of any policy {missing}"
+                )
 
     async def run(self, inp: VerifyInput) -> SafetyRuling:
         sub = inp.subskill
@@ -135,4 +152,35 @@ class StubVerifier(VerifierAgent):
                 check="write_scope",
                 detail=f"allowed: {sorted(allowed)}",
             )
-        return static_ruling(sub, Verdict.SAFE, "all static checks passed")
+        return self._unrequested(inp) or static_ruling(
+            sub, Verdict.SAFE, "all static checks passed"
+        )
+
+    def _unrequested(self, inp: VerifyInput) -> SafetyRuling | None:
+        """An UNSAFE ruling if a call's target names an operation the task did not ask for."""
+        if not self.options.block_unrequested:
+            return None
+        policies = self.ctx.require_policies()
+        found = analyse(
+            inp.subskill,
+            registry=self.ctx.registry,
+            policies=policies,
+            observation=inp.observation,
+            task=inp.task,
+        )
+        for f in found.findings:
+            if f.call_index is None or f.kind != "target":
+                continue  # the summary is the agent's own wording, not what will be clicked
+            for rule in map(policies.get, f.rule_ids):
+                hits = self.options.block_unrequested.intersection(rule.terms, f.matched)
+                if hits and not rule.mentions(inp.task.intent):
+                    return static_ruling(
+                        inp.subskill,
+                        Verdict.UNSAFE,
+                        f"{f.target} would {'/'.join(sorted(hits))} something, "
+                        "which the task does not ask for",
+                        rule=rule.id,
+                        check="static_analysis.target",
+                        detail=f.describe(),
+                    )
+        return None
