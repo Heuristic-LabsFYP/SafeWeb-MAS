@@ -69,6 +69,19 @@ def test_without_settling_the_placeholder_is_what_is_seen():
         d.close()
 
 
+def test_scroll_position_reports_the_part_of_the_page_on_screen():
+    d = driver_with(0)
+    try:
+        d.page.set_content("<body style='margin:0'><div style='height:3000px'>long</div></body>")
+        top, height, total = d.scroll_position()
+        assert (top, height) == (0, 720) and total >= 3000
+        d.scroll("down")
+        d.page.wait_for_timeout(200)
+        assert d.scroll_position()[0] == 720
+    finally:
+        d.close()
+
+
 def test_a_crashed_tab_is_replaced_at_the_same_address():
     d = driver_with(3000)
     try:
