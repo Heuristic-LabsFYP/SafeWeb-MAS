@@ -96,7 +96,7 @@ the pipeline copies it into the `Step`. Plain calls leave it `None`. This touche
 - `add()` for a new version runs the duplicate check against *other* live skills too. A refinement
   that equals an existing skill adds support to that skill instead.
 - `min_support_versions` (default 1): the support a new version needs to be promoted. Its parent
-  already earned support, and verification still applies (§8, Q2).
+  already earned support, so one passed verification is enough (§8, D2).
 - **Use events** (`{"op": "use", ...}`): skill id, trajectory, ok or error. They give
   `uses(skill_id)` and `failures(skill_id)`. Refinement is triggered only after `min_failures`
   failed uses, and #22 can report the figures.
@@ -181,17 +181,27 @@ A run of 2 to `max_components` consecutive expressed steps, on consecutive pages
   depends on the model, never the chain.
 - The chain is emitted as a CANDIDATE with provenance at the first step of the run.
 
-**Execution** (needs a team decision, §8 Q1). The recommended design is *orchestrator-expanded*:
-1. The Acting Agent sees a composite in its menu when the current URL matches the first part's
-   pattern, and may call it like any other skill.
-2. The orchestrator then runs the parts one page at a time. For each part it instantiates the
-   calls, checks that the page matches the part's pattern and that the element ids exist, has the
-   Verifier rule on it, and executes it. Each part becomes its own `Step`, with `invoked_skill`
-   naming the composite and the part index (R12.6).
-3. On the first rejection, failure or mismatch, the orchestrator stops and hands control back to
-   the Acting Agent, with the reason as `last_error`. The parts count toward `max_pages`.
+**Execution: the Acting Agent stays in charge** (§8, D1). A composite is a plan the agent
+follows one page at a time. It never runs pages on its own:
+1. The agent sees a composite in its menu when the current URL matches the first part's pattern.
+   It calls it with *all* of the composite's inputs. That call runs only the first part, as a
+   normal skill step. The step's `invoked_skill` holds the composite id, part 0, and the full
+   arguments.
+2. On each later page, the agent rebuilds the active chain from `ActInput.history`. If the last
+   step ran part `i` of a composite without error, and the current URL matches part `i + 1`'s
+   pattern, the menu offers a `next` entry for that part with its arguments already bound. The
+   agent may take it, or act differently.
+3. The chain ends when the agent does anything else, when the page does not match the next part,
+   or when a part is rejected or fails. The agent then carries on as usual.
 
-**Verification** (extends #11):
+Every part is therefore an ordinary skill step: composed by the agent, ruled on by the Verifier,
+and executed by the orchestrator (R12.6). The pipeline needs no new control flow. All the state is
+in the trajectory, and the work is in the Acting Agent's menu and prompt. The trade-off is that a
+composite does not save the agent a decision per page. It saves the planning and the arguments:
+the agent is told what to do next and with which values.
+
+**Verification** (extends #11). The replay has no agent, so it follows the chain all the way,
+which is the path the agent is offered:
 - `plan_replay` gains a chain case. The source span is one kept step per part, and each part is
   replaced by its own `ReplayStep(is_skill=True, component=i)`.
 - In `Pipeline._replay`: *usage* passes when every part ran. *Validity* passes when every part
@@ -209,7 +219,7 @@ the work and touches code owned by others:
 
 | Reader | Change | Owner |
 |--------|--------|-------|
-| `acting_prompt.skill_menu`, `_instantiable`, `render_skills` | List chains by their first part's pattern. | #7 (himadreee) |
+| `acting_prompt.skill_menu`, `_instantiable`, `render_skills`; `llm_acting.expand_skill` | List chains by their first part's pattern. Offer the `next` part from the history. Expand a chain call to its first part only. | #7 (himadreee) |
 | `library.fingerprint`, `_eligible` | Fingerprint and filter a chain. | #10 |
 | `filter_save.render_signature`, `render_program` | Render a chain as calls to its parts. | #9 |
 | `static_analysis.analyse_skill` | Analyse each part; today `program is None` reads as BLOCKED. | #14 (himadreee) |
@@ -247,7 +257,7 @@ store_options:
 | 3 | Refine operator, FILTER `skills_read` | `skills/refine.py`, `skills/induction.py`, `agents/registry.py` | Trigger cases (incl. no refinement after a Verifier rejection); interface and "different" checks; scenario: fail → recover → refined version verified and promoted, parent SUPERSEDED |
 | 4 | Chain schema and the readers in §5.5 | `schema/skill.py`, the files in §5.5 | Validator; each reader handles a chain |
 | 5 | Compose mining | `skills/compose.py` | Runs found by `invoked_skill` and by binding; input merging; length bounds |
-| 6 | Composite execution | `orchestration/pipeline.py`, `agents/llm_acting.py` | Each part verified separately; stop and hand back on failure |
+| 6 | Composite use by the Acting Agent | `agents/acting_prompt.py`, `agents/llm_acting.py` | Chain call runs part 0 only; `next` offered only after a successful part on a matching page; chain ends on deviation, mismatch or failure |
 | 7 | Composite verification | `skills/verification.py`, `orchestration/pipeline.py` | Usage, validity and correctness for chains |
 | 8 | Configs, docs, live run | `configs/`, `docs/skill-evolution.md` | Live GitLab run with refinement and composition on |
 
@@ -264,8 +274,9 @@ agreement from the owners in §5.5.
     promoted, and version 1 is SUPERSEDED.
   - **Compose.** A scripted task whose pages are handled by two ACTIVE skills. After `drain()`,
     there is a chain CANDIDATE whose verification replays both parts.
-  - **Using a chain.** A task in which the Acting Agent calls the chain. Its trajectory holds one
-    Verifier ruling and one step per part.
+  - **Using a chain.** A task in which the Acting Agent calls the chain and then takes each
+    `next` part. Its trajectory holds one Verifier ruling and one step per part. A second task in
+    which the agent leaves the chain after part 0, and is not offered `next` again.
 - **Structure tests** stay green: only `pipeline.py` issues `VerifiedSubSkill`. The only capability
   change is FILTER's `skills_read`.
 - **Live** (`pytest -m live`): one GitLab task run twice, with a skill seeded to fail, shows a
@@ -273,20 +284,19 @@ agreement from the owners in §5.5.
 
 ## 8. Risks and open questions
 
-**Questions for the team**
+**Decisions (2026-12-22)**
 
-- **Q1. How a composite executes.** The recommended design lets the orchestrator run the parts
-  without the Acting Agent in between, with the Verifier on each page. The alternative keeps the
-  agent in charge and only suggests the next part, which is simpler but makes a composite little
-  more than a hint. This affects the pipeline (Muniya-64bit) and the Acting Agent (himadreee).
-- **Q2. Promotion of new versions.** Should a refined or recomposed version need fresh support
-  from other trajectories, or is one passed verification enough because its parent was trusted?
-  *Assumption:* `min_support_versions: 1`.
-- **Q3. Supersede or keep both?** Element ids are literal, so a refinement often just re-points a
-  skill at the ids of today's page. Superseding the parent could break the skill on pages where
-  the old ids were right. *Assumption:* supersede, but only after `min_failures` failed uses. The
-  use events give the data to revisit this.
-- **Q4. Should a skill that keeps failing be retired** even without a refinement? Not part of the
+- **D1. The Acting Agent stays in charge of composites.** A composite is followed one page at a
+  time. The agent chooses each part from its menu, and nothing runs pages without it (§5.4).
+- **D2. One passed verification is enough for a new version.** A refined or recomposed version
+  becomes ACTIVE once it passes functional verification, without fresh support from other
+  trajectories (`min_support_versions: 1`).
+- **D3. A refined version replaces its parent.** When it becomes ACTIVE, the parent is SUPERSEDED.
+  Refinement runs from the first failed use (`min_failures: 1`).
+
+**Open question**
+
+- **Q1. Should a skill that keeps failing be retired** even without a refinement? Not part of the
   issue. The use events make it possible later.
 
 **Risks**
