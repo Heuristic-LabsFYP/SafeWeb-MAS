@@ -185,6 +185,21 @@
         "domain": {
           "$ref": "#/$defs/Domain"
         },
+        "targets": {
+          "default": [],
+          "description": "What generic web primitives acted on, sorted, no duplicates, e.g. \"click button 'delete project' @ /-/settings\".",
+          "items": {
+            "type": "string"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "unresolved": {
+          "default": false,
+          "description": "True if a target could not be identified; such a signature never matches.",
+          "title": "Unresolved",
+          "type": "boolean"
+        },
         "write_primitives": {
           "default": [],
           "description": "Names of the WRITE-tier primitives used, sorted, no duplicates.",

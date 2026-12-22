@@ -75,6 +75,11 @@ def _normalise(text: str) -> str:
 def grouping_key(record: DecisionRecord) -> str:
     """The key of the precedent ``record`` belongs to (see the module docstring)."""
     fingerprint = record.policy_fingerprint or "-"
+    if record.signature is not None and record.signature.unresolved:
+        # Unknown targets: only the same summary counts as the same case, so that an unrelated
+        # SAFE ruling cannot contest an UNSAFE one.
+        summary = _normalise(record.summary_key)
+        return f"sig:{record.signature.key}:{summary}#{fingerprint}"
     if record.signature is not None:
         return f"sig:{record.signature.key}#{fingerprint}"
     return f"req:{record.domain.value}:{_normalise(record.summary_key)}#{fingerprint}"
