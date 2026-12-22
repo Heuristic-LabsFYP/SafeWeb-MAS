@@ -28,6 +28,7 @@ from safeweb_mas.schema import (
     PrimitiveCall,
     Provenance,
     Skill,
+    SkillInvocation,
     SkillStatus,
     SubSkill,
 )
@@ -350,6 +351,37 @@ def test_acting_agent_retrieves_and_invokes_a_stored_skill():
     ]
     prompt = client.wire.requests[0]["messages"]
     assert f"{name}(title: string, description: string)" in prompt[1]["content"]
+    assert out.invoked_skill == SkillInvocation(
+        skill_id=issue.id,
+        version=issue.version,
+        args={"title": "Login bug", "description": "SSO fails"},
+    )
+
+
+def test_an_invocation_records_the_arguments_as_bound():
+    lib, issue, _ = active_library()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    name = issue.signature.split("(")[0]
+    agent, _ = acting_agent(use_skill(name, title=42, description="y"))
+    out = asyncio.run(agent.run(act_input(context)))
+    assert out.invoked_skill is not None
+    assert out.invoked_skill.args == {"title": "42", "description": "y"}  # coerced to text
+    assert out.subskill.calls[0].args["text"] == "42"
+
+
+def test_a_rejected_skill_call_is_not_recorded_as_one():
+    lib, issue, _ = active_library()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    name = issue.signature.split("(")[0]
+    plain = {
+        "thought": "write it out",
+        "decision": "act",
+        "summary": "Save",
+        "calls": [{"primitive": "click", "args": {"bid": "20"}}],
+    }
+    agent, _ = acting_agent(use_skill(name, title="x"), plain)  # first is invalid
+    out = asyncio.run(agent.run(act_input(context)))
+    assert out.subskill is not None and out.invoked_skill is None
 
 
 def test_skill_calls_are_checked_and_mistakes_sent_back():

@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 import safeweb_mas.schema as schema
+from safeweb_mas.agents.acting import ActOutput
 from safeweb_mas.schema import (
     Condition,
     DecisionRecord,
@@ -16,6 +17,7 @@ from safeweb_mas.schema import (
     RulingStage,
     SafetyRuling,
     SkillStatus,
+    Step,
     SubSkill,
     Verdict,
 )
@@ -222,3 +224,25 @@ def test_single_import_point():
 def test_safety_ruling_json_schema_usable_for_llm():
     s = SafetyRuling.model_json_schema()
     assert s["properties"]["verdict"]
+
+
+class TestSkillInvocation:
+    """Which stored skill a step's calls came from (issue #12)."""
+
+    def test_steps_without_it_still_load(self):
+        data = f.step().model_dump(mode="json")
+        del data["invoked_skill"]
+        assert Step.model_validate(data).invoked_skill is None
+
+    def test_step_with_invocation_roundtrips(self):
+        s = f.step(invoked_skill=f.invocation(args={"title": "Bug", "count": 2}))
+        assert Step.model_validate_json(s.model_dump_json()) == s
+
+    def test_version_starts_at_one(self):
+        with pytest.raises(ValidationError):
+            f.invocation(version=0)
+
+    def test_act_output_needs_a_subskill_for_an_invocation(self):
+        assert ActOutput(subskill=f.subskill(), invoked_skill=f.invocation()).invoked_skill
+        with pytest.raises(ValueError, match="only a sub-skill"):
+            ActOutput(give_up=True, invoked_skill=f.invocation())

@@ -292,6 +292,7 @@ class Pipeline:
                             subskill=sub,
                             static_ruling=ruling,
                             result=None,
+                            invoked_skill=out.invoked_skill,
                         )
                     )
                     feedback = ruling
@@ -319,6 +320,7 @@ class Pipeline:
                         subskill=sub,
                         static_ruling=ruling,
                         result=result,
+                        invoked_skill=out.invoked_skill,
                     )
                 )
                 if crash is not None:

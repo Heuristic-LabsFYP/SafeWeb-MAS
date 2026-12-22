@@ -17,7 +17,13 @@ from urllib.parse import urljoin, urlsplit
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
 from safeweb_mas.llm import ImagePart, Message, StructuredOutputError, TextPart
-from safeweb_mas.schema import Observation, PrimitiveCall, PrimitiveSpec, SubSkill
+from safeweb_mas.schema import (
+    Observation,
+    PrimitiveCall,
+    PrimitiveSpec,
+    SkillInvocation,
+    SubSkill,
+)
 from safeweb_mas.skills.program import coerce_argument, instantiate
 
 from .acting import ActingAgent, ActInput, ActOutput
@@ -164,7 +170,8 @@ class LLMActingAgent(ActingAgent):
             if decision.decision == "give_up":
                 return ActOutput(give_up=True)
             try:
-                return ActOutput(subskill=self.build(decision, inp))
+                sub = self.build(decision, inp)
+                return ActOutput(subskill=sub, invoked_skill=self.invocation(decision, inp))
             except InvalidProposal as exc:
                 self.ctx.log.info("invalid proposal (attempt %d): %s", attempt, exc)
                 problems = "\n".join(f"- {p}" for p in exc.problems)
@@ -254,6 +261,23 @@ class LLMActingAgent(ActingAgent):
         except ValueError as exc:
             raise InvalidProposal([f"skill {name}: {exc}"]) from exc
         return [PlannedCall(primitive=c.primitive, args=dict(c.args)) for c in calls]
+
+    def invocation(self, decision: ActDecision, inp: ActInput) -> SkillInvocation | None:
+        """The stored skill ``decision`` calls, with its inputs as bound; None for plain calls.
+
+        Call it only once :meth:`build` has accepted the decision, so the skill and its arguments
+        are known to be valid. Recording the call lets execution feedback reach the skill (#12).
+        """
+        if decision.skill is None:
+            return None
+        skill = skill_menu(inp.context, inp.observation.url)[decision.skill]
+        assert skill.program is not None
+        inputs = skill.program.inputs
+        return SkillInvocation(
+            skill_id=skill.id,
+            version=skill.version,
+            args={k: coerce_argument(v, inputs[k]) for k, v in decision.skill_args.items()},
+        )
 
     def _check_args(self, spec: PrimitiveSpec, args: dict[str, Any], inp: ActInput) -> list[str]:
         """Check, and where needed normalise, the arguments of one call in place."""

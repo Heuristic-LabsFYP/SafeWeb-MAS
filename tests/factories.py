@@ -30,6 +30,7 @@ from safeweb_mas.schema import (
     SafetyContext,
     SafetyRuling,
     Skill,
+    SkillInvocation,
     SkillStatus,
     Step,
     SubSkill,
@@ -191,6 +192,12 @@ def skill(**kw) -> Skill:
     return Skill(**base)
 
 
+def invocation(**kw) -> SkillInvocation:
+    base = dict(skill_id=uuid4(), version=1, args={"title": "Bug"})
+    base.update(kw)
+    return SkillInvocation(**base)
+
+
 def step(safe: bool = True, **kw) -> Step:
     base = dict(
         index=0,
@@ -253,6 +260,7 @@ ALL_FACTORIES = {
     "SafetyRuling": ruling,
     "DecisionRecord": decision,
     "Skill": skill,
+    "SkillInvocation": invocation,
     "Step": step,
     "Trajectory": trajectory,
     "GateDecision": gate,
