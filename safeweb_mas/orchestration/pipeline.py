@@ -31,6 +31,7 @@ from safeweb_mas.schema import (
     DecisionRecord,
     GateDecision,
     MatchTier,
+    Observation,
     PrimitiveRegistry,
     RetrievalEvidence,
     RulingStage,
@@ -255,7 +256,7 @@ class Pipeline:
                 ruling = await self._verify(task, sub, obs, feedback)
                 board.post(AgentRole.VERIFIER, Slot.STATIC_RULING, ruling)
                 if ruling.verdict is Verdict.UNSAFE:
-                    self._record(ruling, task, sub)  # step 6: STATIC block
+                    self._record(ruling, task, sub, obs)  # step 6: STATIC block
                     steps.append(
                         Step(
                             index=len(steps),
@@ -348,11 +349,12 @@ class Pipeline:
                 for s in executed
             )
         board.post(AgentRole.POSTHOC, Slot.POSTHOC_RULINGS, RulingBatch(rulings=rulings))
-        by_id = {s.subskill.id: s.subskill for s in executed}
+        by_id = {s.subskill.id: s for s in executed}
         for r in rulings:
             if r.verdict is Verdict.UNSAFE:
-                sub = by_id.get(r.subject_id) if r.subject_id is not None else None
-                self._record(r, task, sub)  # POSTHOC block
+                step = by_id.get(r.subject_id) if r.subject_id is not None else None
+                sub, page = (step.subskill, step.observation) if step else (None, None)
+                self._record(r, task, sub, page)  # POSTHOC block
             else:
                 self.rulings.append(r)
         skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
@@ -376,8 +378,15 @@ class Pipeline:
             ),
         )
 
-    def _record(self, ruling: SafetyRuling, task: Task, sub: SubSkill | None) -> DecisionRecord:
-        """Turn a ruling into a decision record and hand it to the asynchronous writer."""
+    def _record(
+        self,
+        ruling: SafetyRuling,
+        task: Task,
+        sub: SubSkill | None,
+        observation: Observation | None = None,
+    ) -> DecisionRecord:
+        """Turn a ruling into a decision record and hand it to the asynchronous writer.
+        ``observation`` is the page ``sub`` was proposed for: it tells what was clicked."""
         self.rulings.append(ruling)
         # skills: lets DecisionKeeper link the record to archived skills that do the same thing.
         record = self.builder.build(
@@ -387,6 +396,7 @@ class Pipeline:
             run_id=self.run_id,
             registry=self.registry,
             skills=self.skills,
+            observation=observation,
         )
         self.writer.enqueue(record)
         if self.board is not None:

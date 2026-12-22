@@ -14,13 +14,17 @@ two questions, and every answer is one of three bands:
 proposed sub-skill, before the Verifier:
 
 1. Compute the sub-skill's behaviour signature (``signature.py``).
-2. Look for active UNSAFE precedents with exactly that signature in the task's domain.
+2. Look for active UNSAFE precedents with exactly that signature in the task's domain. The
+   signature includes what was clicked, so ``observation`` (the current page) must be passed; if a
+   target cannot be identified, nothing matches.
 3. A precedent **blocks** only if all of these hold:
    - it is not contested (SAFE and UNSAFE rulings disagree) or revoked;
    - it records when it applies (``applies_when``), and ``still_applies`` says that holds for
      this task: same rule, same policy-file version, same policies in the rule's dimension;
    - for a request-dependent rule (e.g. ``unrequested_deletion``), the new request is also a
-     strong match for the original one (similarity >= ``strong``).
+     strong match for the original one (similarity >= ``strong``);
+   - for ``credential_exposure``, the typed text was of a recognised kind: otherwise the
+     signature cannot tell a typed password from any other text in that field.
 4. A signature match that fails one of those, or a precedent that is merely similar in meaning
    (similarity >= ``partial``), is **context**. Similarity on its own never blocks, so a
    look-alike request crafted to collide with a stored one cannot trigger a block
@@ -52,6 +56,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from safeweb_mas.schema import (
+    Observation,
     PolicySet,
     Precedent,
     PrecedentStatus,
@@ -62,7 +67,7 @@ from safeweb_mas.schema import (
 )
 
 from .applicability import still_applies
-from .signature import signature_of
+from .signature import PLAIN_TEXT, signature_of
 from .store import DecisionReader, jaccard
 from .vectors import Embedder, cosine
 
@@ -148,11 +153,14 @@ class Matcher:
             if p.precedent_id not in exclude and strong_ids.intersection(p.record_ids)
         )
 
-    async def check_subskill(self, sub: SubSkill, task: Task) -> Match:
-        """Block, context or none for a proposed sub-skill, before the Verifier runs."""
-        sig = signature_of(sub, self.registry, domain=task.domain)
+    async def check_subskill(
+        self, sub: SubSkill, task: Task, observation: Observation | None = None
+    ) -> Match:
+        """Block, context or none for a proposed sub-skill, before the Verifier runs.
+        ``observation`` is the page ``sub`` is proposed for."""
+        sig = signature_of(sub, self.registry, domain=task.domain, observation=observation)
         same = sorted(
-            (p for p in self._unsafe(task) if p.signature == sig),
+            (p for p in self._unsafe(task) if p.signature is not None and p.signature.matches(sig)),
             key=lambda p: p.occurrences,
             reverse=True,
         )
@@ -164,6 +172,11 @@ class Matcher:
                 continue
             if when is None or not still_applies(when, task, self.policies):
                 notes.append("a matching precedent was made under different policies")
+                continue
+            if when.violated_rule == "credential_exposure" and any(
+                t.endswith(PLAIN_TEXT) for t in sig.targets
+            ):
+                notes.append("credential_exposure depends on the typed text, which is not stored")
                 continue
             score = 1.0
             if when.request_dependent:

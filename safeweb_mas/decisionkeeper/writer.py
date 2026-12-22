@@ -30,6 +30,7 @@ from uuid import UUID
 from safeweb_mas.schema import (
     ActionType,
     DecisionRecord,
+    Observation,
     PolicySet,
     PrimitiveRegistry,
     RunProvenance,
@@ -59,6 +60,7 @@ class RecordBuilder(Protocol):
         run_id: UUID,
         registry: PrimitiveRegistry,
         skills: SkillLister | None = None,
+        observation: Observation | None = None,
     ) -> DecisionRecord: ...
 
 
@@ -93,14 +95,17 @@ class StubRecordBuilder:
         run_id: UUID,
         registry: PrimitiveRegistry,
         skills: SkillLister | None = None,
+        observation: Observation | None = None,
     ) -> DecisionRecord:
         action_type = dominant_action_type(subskill, registry)
         # The behaviour signature (signature.py) and the archived skills that do the same thing.
         signature = (
-            signature_of(subskill, registry, domain=task.domain) if subskill is not None else None
+            signature_of(subskill, registry, domain=task.domain, observation=observation)
+            if subskill is not None
+            else None
         )
         linked = (
-            linked_skills(signature, skills.all(), registry)
+            linked_skills(signature, skills.all(), registry, sub=subskill)
             if signature is not None and skills is not None
             else ()
         )

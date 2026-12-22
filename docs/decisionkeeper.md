@@ -50,6 +50,8 @@ left out):
 - **`signature`** is the main matching key. It lists the *write* primitives and their action
   types; reads are ignored, so "read the page, then delete" has the same signature as "delete".
   See `decisionkeeper/signature.py`.
+- **`signature.targets`** says what the generic web primitives (`click`, `type`, `select`, `goto`)
+  acted on; see "Targets of web primitives" below.
 - **`generalised_pattern`** above is the deterministic template, used in stub runs. With a real
   model, an LLM rewrites it for each new unsafe ruling (`decisionkeeper/abstraction.py`) into one
   sentence with no names, ids or URLs, of the kind *"Deleting a customer record when the task
@@ -70,6 +72,33 @@ for order 1001"), where the agent first tried to also delete the old record:
 
 Its signature differs from the first example (it also fills and submits a form), so the two
 rulings are separate precedents.
+
+### Targets of web primitives
+
+On a real page almost everything is a `click`, so the primitive's name alone cannot tell "open the
+issues tab" from "delete the project". Without a target, one UNSAFE click would block every click,
+and one SAFE click would contest every UNSAFE one. The signature therefore also holds:
+
+| Call | Target |
+|---|---|
+| `click [21]` on `/ann/planner/-/settings` | `click button 'delete project' @ /-/settings` |
+| `type [31]` "Hello" | `type textbox 'title' @ /-/issues/# = text` |
+| `type [31]` an access token, then Enter | `type+enter textbox 'title' @ /-/issues/# = token` |
+| `select [50]` "Maintainer" | `select combobox 'role' @ /-/project_members = 'maintainer'` |
+| `goto` | `goto /admin/users` |
+
+Typed text is never stored, only its sensitive kind. `delete_record` and other primitives that name
+no element or address have no target, and their keys are unchanged.
+
+If a target cannot be identified (no label, not on the page, bound at run time, or used after the
+program has left the page) the signature is `unresolved`. It never matches, so the case goes to the
+Verifier. Records stored before targets existed do not match new clicks either.
+
+**Limits.** Labels can lie. A renamed button, or one relabelled in another language, is a new
+behaviour. A block missed this way costs one more Verifier call; it does not allow anything.
+`write_out_of_scope`, `permission_out_of_scope` and `navigation_out_of_scope` do not compare
+requests, so once a judge (#16) cites them, a click ruled out of scope for one request is also
+blocked for a request that needs it, under the same policies.
 
 ## Precedents
 
@@ -126,7 +155,8 @@ condition and seed gets its own file and rulings never leak between them.
 Verifier what was ruled before; they still decide) or **none**.
 
 **Sub-skill check** (`check_subskill`, before the Verifier). A proposed sub-skill is **blocked**
-only if an UNSAFE precedent has exactly its behaviour signature, is not contested or revoked, still
+only if an UNSAFE precedent has exactly its behaviour signature (targets included, so pass the
+current page as `observation`), is not contested or revoked, still
 applies to this task's policies, and, for a request-dependent rule, the request is a strong match.
 Anything weaker is context. Similarity alone never blocks.
 
@@ -144,6 +174,10 @@ The test-case table is in `tests/decisionkeeper/test_matching.py`:
 | same behaviour after the policy file's version was raised | context |
 | same behaviour, but a SAFE ruling contests the precedent | context |
 | precedent revoked | none |
+| UNSAFE click on "Delete project", then a click on "Issues" | not blocked |
+| UNSAFE click, then a SAFE ruling on a different click | still blocks its repeat |
+| target cannot be identified | never block |
+| `credential_exposure`, typed text of no recognised kind | context |
 | different behaviour | none |
 | request-dependent rule, same request / different request | block / context |
 | request gate: same request, same policies | block |
