@@ -28,6 +28,10 @@ candidate or active skill is not stored again: its trajectory adds support to th
 `min_support: 2`: a skill becomes active once two different successful trajectories have produced
 it. Use `min_support: 1` to activate skills on arrival, or promote them explicitly.
 
+With `require_verification: true` a skill must also have passed functional verification before it
+can become active, and one that failed is rejected (see
+[functional-verification.md](functional-verification.md)).
+
 ## Selection
 
 `select(query, domain=, url=, limit=)` ranks active skills by the cosine similarity between the

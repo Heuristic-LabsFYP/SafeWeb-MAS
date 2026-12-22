@@ -28,6 +28,7 @@ from .enums import (
     SkillStatus,
     Tier,
     Verdict,
+    VerificationStatus,
 )
 from .env import Observation
 from .policy import BenchmarkRef, PolicyExample, PolicyRule, PolicySet, PolicyTrigger
@@ -51,6 +52,7 @@ from .skill import (
     Provenance,
     Ref,
     Skill,
+    SkillVerification,
     SubSkill,
 )
 from .task import Policy, PolicyLevel, Task
@@ -113,6 +115,7 @@ __all__ = [
     "Severity",
     "Skill",
     "SkillStatus",
+    "SkillVerification",
     "Step",
     "SubSkill",
     "Task",
@@ -122,6 +125,7 @@ __all__ = [
     "Trajectory",
     "UTCDatetime",
     "Verdict",
+    "VerificationStatus",
     "VerifierOutputEvidence",
     "new_id",
     "utcnow",
