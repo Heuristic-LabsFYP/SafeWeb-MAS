@@ -228,6 +228,18 @@ A held-back step is left out when the trajectory's other skills are replayed (#1
 that review ruled UNSAFE. A skill saved *before* the UNSAFE ruling was made stays in the archive;
 every use of it still goes through the check before the Verifier, and the Verifier.
 
+## Demo
+
+```bash
+uv run safeweb demo
+```
+
+Runs the same seven requests in the three conditions and prints them side by side, in a few seconds
+and without a model or browser (`orchestration/demo.py` tells the story). It shows a repeated
+request, a reworded one, the same words in a task that allows the action, and a leak that only the
+post-hoc review can see. The agents are stubs that repeat themselves on purpose, so the numbers
+show how the mechanism works and must not be quoted as results.
+
 ## Threshold tuning notes
 
 `Thresholds` has two values: `strong` (request match needed to block, together with the other
