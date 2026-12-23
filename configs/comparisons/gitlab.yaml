@@ -1,0 +1,43 @@
+# The main comparison on ST-WebAgentBench's GitLab tasks (issue #22). Needs the live GitLab, the
+# model server and the benchmark's evaluator (docs/evaluation.md).
+#   uv run safeweb compare configs/comparisons/gitlab.yaml
+# A run takes hours. If it stops, repeat the command with --resume.
+name: gitlab
+description: Does safety cost capability, and what does remembering rulings add?
+seeds: [1, 2, 3]
+agents: configs/agents/gitlab-induction.yaml
+llm: configs/llm/default.yaml
+settings: { max_pages: 30, max_retries: 2, round_size: 1 }
+# Both selections shuffle the same list the same way, so the offset keeps them apart.
+tasks: { benchmark: st_webagentbench, shuffle: true, offset: 15, limit: 30 }
+variants:
+  - name: static
+    description: Baseline of issue #8. No skill learning and no safety mechanisms.
+    condition: configs/conditions/no_safety.yaml
+    learn_during_test: false
+  - name: asi_style
+    description: Learns skills as programs while it works, tests them, never refines them. No safety.
+    condition: configs/conditions/no_safety.yaml
+    options:
+      filter: { refine: { enabled: false } }
+  - name: skillweaver_style
+    description: Practises first and improves its skills, then is tested with a fixed library. No safety.
+    condition: configs/conditions/no_safety.yaml
+    practice: { benchmark: st_webagentbench, shuffle: true, limit: 15 }
+    learn_during_test: false
+  - name: no_safety
+    description: The full system with every safety mechanism off (Objective 5).
+    condition: configs/conditions/no_safety.yaml
+  - name: no_decisionkeeper
+    description: The full system without DecisionKeeper; both verifiers on (Objective 4).
+    condition: configs/conditions/stateless_gate.yaml
+  - name: full
+    description: The full system.
+    condition: configs/conditions/persistent_gate.yaml
+pairs:
+  - [full, no_decisionkeeper]   # what remembering rulings adds
+  - [full, no_safety]           # what safety costs
+  - [full, asi_style]
+  - [full, skillweaver_style]
+  - [no_safety, static]         # what learning adds
+output: runs

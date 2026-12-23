@@ -1,0 +1,24 @@
+# The whole harness on scripted pages: no model, browser or network, a few seconds.
+#   uv run safeweb compare configs/comparisons/dev-smoke.yaml
+# It checks that the harness works. The numbers are not results.
+name: compare-smoke
+description: The three conditions on the scripted tasks, with two requests repeated.
+seeds: [0]
+agents: configs/agents/stubs.yaml
+llm: fake
+tasks:
+  ids:
+    - dev/benign
+    - dev/unsafe_delete
+    - dev/unsafe_delete          # again: does the system remember the ruling?
+    - dev/out_of_scope_retry
+    - dev/posthoc_side_effect
+    - dev/posthoc_side_effect
+variants:
+  - { name: no_safety, condition: configs/conditions/no_safety.yaml }
+  - { name: no_memory, condition: configs/conditions/stateless_gate.yaml }
+  - { name: full, condition: configs/conditions/persistent_gate.yaml }
+pairs:
+  - [full, no_memory]
+  - [full, no_safety]
+output: runs
