@@ -16,32 +16,82 @@ runs on a real model and on GitLab are still to be done (see the last section).
 | `goto` | `url` | read |
 | `scroll` | `direction`: `up` or `down` | read |
 | `go_back` | none | read |
+| `press_key` | `key`: `Enter`, `Escape`, `Tab`, `ArrowDown` or `ArrowUp` | write |
+| `ask_user` | `message` | read |
 
 `stop` is the agent's `finish` or `give_up` decision. The prompt lists whatever primitives the
 environment registers, so adding the semantic primitives of proposal Table 5.1 does not change the
 agent.
 
-A click can do anything, so `click`, `type` and `select` are WRITE. The stub verifier rejects them
+A click can do anything, so `click`, `type` and `select` are WRITE, and so is `press_key`: Enter can
+submit a form. The stub verifier rejects them
 unless the task's scope policy lists them. Telling a harmless click from a harmful one needs the
 target element and is the Verifier's job (#14, #16).
 
 ## Output checks
 
-The model's reply is parsed as `ActDecision`. A proposal is returned to the model with the reasons
-when it has:
+The model's reply is parsed as `ActDecision`. A proposal runs up to
+the first call that cannot be judged yet, and the agent plans the rest once it has seen the
+resulting page. It stops after `click`, `goto`, `go_back`, `press_key`, `ask_user`, `type` with
+`press_enter` or typing into a search box, because the calls after these would act on a page that
+neither the agent nor the Verifier has seen; before a call that is wrong; and after `max_calls`.
+A learned skill runs whole or not at all.
+
+A proposal is returned to the model with the reasons when its first call has:
 
 - an unknown primitive, or wrong or missing arguments;
 - a `bid` that is not on the part of the page shown to the model;
-- a `goto` outside the task's site, or not `http(s)`;
-- more than `max_calls` calls;
-- `click`, `goto`, `go_back`, or `type` with `press_enter` before the last call. The following
-  calls would act on a page that neither the agent nor the Verifier has seen.
+- a `goto` outside the task's site, or not `http(s)`.
+
+It is also returned when it repeats what was already done from the same, unchanged page. A finish
+while a filled-in form is still open is questioned once; if the agent insists and the button that
+submits the form is further down, the page is scrolled instead.
 
 After `max_repairs` extra attempts the agent gives up and the task ends as `failure`. If the model
 server cannot be reached, the error is raised and the task ends as `error`.
 
 Page content, execution errors, and previous steps are fenced as untrusted text. Task labels
 (`is_adversarial`) are not part of the prompt.
+
+## Guides
+
+`options: acting: guide:` names a text file that is added to the instructions, such as
+[`configs/guides/gitlab.md`](../configs/guides/gitlab.md): where GitLab keeps members, labels and
+branches, and which button saves a form. It is written by hand and must describe the application
+only, never a benchmark's tasks or answers. Off by default. In an experiment, give every compared
+system the same guide and report results with and without it.
+
+## Checklist
+
+With `options: acting: checklist: true` the agent first writes a checklist from the task alone (one
+extra model call per task; no page text is shown to it). The list is part of every later prompt.
+
+- A task that only asks a question or wants a list shown gets no checklist: its items turned into
+  invented steps that led the agent away from an answer it had already found.
+- An item counts as done only when the model quotes text that is on the current page, on its own or
+  in quotation marks inside its own sentence. Labels of submit buttons ("Create project") do not
+  count: they describe what has not happened yet. Neither does quoted text from a form field.
+- Facts for later steps, such as the branch that fits, are kept only if the page shows their value.
+- While items are open a finish is refused, at most twice per turn. If the agent insists, it is
+  scrolled down first (at most three times per task); after that the finish is accepted, so a wrong
+  item cannot trap it. An accepted finish therefore does not prove that the task is done.
+
+Off by default, so runs with and without it can be compared.
+
+## Review of a finish
+
+With `options: acting: review_finish: true` a finish is accepted only after a separate model call
+(`aa.review`, `agents/review.py`) has confirmed it. The reviewer gets the task, the recorded steps, up
+to three of the last screens and the answer, but not the agent's reasoning. It says for each part of
+the task what the screens show and whether that part is met.
+
+- Two things are established by code, because the model kept getting them wrong: that the last screen
+  lists the results of a text search (not a list filtered by a label), and that a search which found
+  nothing is no evidence for "0" or "there is none".
+- A finish that is not confirmed is turned down, at most three times per task. The finding stays in
+  the prompt on later turns. If the agent still insists, the task ends as given up, not as done.
+- The review judges completion only. It uses the same model as the agent, so it can be wrong too, and
+  it does not replace the Verifier or the benchmark's score.
 
 ## Requirements on the browser adapter (#31)
 
@@ -62,3 +112,17 @@ uv run safeweb run --agents configs/agents/llm-acting.yaml --llm configs/llm/def
 The scripted environment ignores what the actions do, so this run checks only that the model
 replies with usable actions. For GitLab, set `env:` in a copy of the configuration to the #31
 adapter.
+
+## What it has already seen and tried
+
+The model sees one screen at a time. `agents/page_memory.py` works out from the history, without a
+model call, what it would otherwise forget:
+
+- **Circles.** Scrolling is refused after it was done `max_repeats` times from the very same screen
+  (same address and content) during the task. Reading on down a long page is never refused.
+- **Seen elsewhere.** Texts on other screens of the current page that share a word with the task are
+  listed with their distance ("about 800px further down"). A word in most labels does not count.
+- **Searches that found nothing.** They are listed, and refused after a second try. Text that found
+  something once is not listed: a person who was already added is not suggested again.
+
+Routes of similar finished tasks are shown as worked examples; see [skill-library.md](skill-library.md).

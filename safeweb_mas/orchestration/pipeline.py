@@ -144,6 +144,7 @@ class Pipeline:
         self.trajectories: list[Trajectory] = []
         self.rulings: list[SafetyRuling] = []
         self.archived: list[Skill] = []
+        self.official: list[dict[str, Any]] = []  # the benchmark's own scores, if the env scores
         self.stats = PipelineStats()
         self._pending: list[_Pending] = []
         self.tracer = tracer
@@ -209,6 +210,7 @@ class Pipeline:
         except Exception:  # an agent or the environment crashed: record, do not propagate
             log.exception("acting phase failed for task %s", task.id)
             outcome, answer = "error", None  # steps already taken are kept and reviewed
+        await self._end_episode(task, answer)
 
         traj = Trajectory(
             run_id=self.run_id,
@@ -254,6 +256,19 @@ class Pipeline:
         await self.drain()
         await self.writer.close()
 
+    async def _end_episode(self, task: Task, answer: str | None) -> None:
+        """Let the environment score the task on its final state, before anything resets it."""
+        end = getattr(self.env, "end_episode", None)
+        if end is None:
+            return
+        try:
+            result = await end(task, answer)
+        except Exception:  # scoring must never end the run
+            log.exception("official evaluation failed for task %s", task.id)
+            return
+        if result is not None:
+            self.official.append(result)
+
     # -- phases ------------------------------------------------------------------------------
 
     async def _gate(self, task: Task) -> GateDecision:
@@ -289,7 +304,7 @@ class Pipeline:
                 if out.finish:
                     return "success", out.final_answer
                 if out.give_up:
-                    return "failure", None
+                    return "failure", out.final_answer
                 assert out.subskill is not None
                 sub = out.subskill
                 board.post(AgentRole.ACTING, Slot.CANDIDATE_SUBSKILL, sub)

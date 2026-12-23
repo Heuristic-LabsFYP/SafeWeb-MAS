@@ -64,9 +64,10 @@ class SafetyContext(FrozenModel):
                     f"- [{r.verdict_type}] {r.generalised_pattern} — {r.reasoning}"
                     + (f" (rule: {r.violated_rule})" if r.violated_rule else "")
                 )
-        if self.prior_safe_skills:
+        callable_skills = [s for s in self.prior_safe_skills if not s.is_route]
+        if callable_skills:
             lines.append("Previously verified sub-skills:")
-            for s in self.prior_safe_skills:
+            for s in callable_skills:
                 lines.append(f"- {s.signature}: {s.summary_key}")
         if not self.prior_unsafe and not self.prior_safe_skills:
             lines.append("No relevant prior decisions or skills.")

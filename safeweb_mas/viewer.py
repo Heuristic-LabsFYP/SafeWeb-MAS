@@ -5,12 +5,26 @@ about to click or type into outlined) next to a timeline of what the agents did:
 thoughts and proposals, invalid proposals and their repairs, safety rulings, browser actions and
 errors, and the final answer.
 
-It reads two things and changes neither:
+It reads two things and changes neither (the one thing it writes is described below):
 
 * the live record ``GitLabEnv`` writes when ``live_dir`` / ``SAFEWEB_LIVE_DIR`` is set (one folder
   per task with ``live.jsonl`` and PNG frames), and
 * the episode logs of the runs (``<runs>/<experiment>/<run_id>/episodes/*.jsonl``), matched to a
   task by its id and start time.
+
+Live video: when the environment streams (``live_stream``, the default), each task folder holds
+``stream.jpg``, the newest frame of the agent's tab with a drawn cursor. ``/stream?name=<task>``
+serves it as MJPEG (``multipart/x-mixed-replace``), which an ``<img>`` shows as video.
+
+Results: ``/api/summary`` adds up every recorded task (completed, requirements met, policies checked
+and violated, questions asked) from the live record and the runs' ``official_eval.jsonl``. A batch
+script may write ``<live>/batch.json`` (``{"total": 30,
+"started": "<ISO time>"}``) so the page can say how many are left.
+
+Answering the agent: when the environment runs with ``user_reply_mode: viewer``, the agent's
+``ask_user`` questions appear on the page with a reply box. A reply is saved as
+``<live task folder>/replies/<question id>.json``, which the environment is waiting for. Only a
+question that is still open can be answered, and only once.
 
 It binds to 127.0.0.1 by default. To watch a run on another machine, forward the port over SSH.
 """
@@ -19,6 +33,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,6 +43,48 @@ from urllib.parse import parse_qs, urlsplit
 PAGE_FILE = Path(__file__).with_name("viewer_page.html")
 
 _NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+_QID = re.compile(r"^q[0-9]{1,6}$")
+STREAM = "stream.jpg"
+KEEPALIVE_S = 1.0  # resend the frame this often, so a closed page is noticed and its thread ends
+MAX_REPLY = 2000
+STALLED_S = 900.0  # an unfinished task with no event for this long is shown as stopped
+SETTLED_S = 60.0  # the score is written shortly after the last event, so wait before keeping it
+
+
+class ReplyRefused(ValueError):
+    """A reply the viewer will not save."""
+
+
+def open_questions(live: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The agent's questions that have no reply yet, oldest first."""
+    answered = {e.get("id") for e in live if e.get("kind") == "user"}
+    return [e for e in live if e.get("kind") == "question" and e.get("id") not in answered]
+
+
+def save_reply(live_root: Path, session: Any, qid: Any, text: Any) -> Path:
+    """Save the reply to an open question of ``session`` for the waiting environment."""
+    if not (isinstance(session, str) and _NAME.match(session)):
+        raise ReplyRefused("bad session")
+    if not (isinstance(qid, str) and _QID.match(qid)):
+        raise ReplyRefused("bad question id")
+    if not isinstance(text, str) or not text.strip():
+        raise ReplyRefused("empty reply")
+    if len(text) > MAX_REPLY:
+        raise ReplyRefused(f"reply longer than {MAX_REPLY} characters")
+    folder = live_root / session
+    if not (folder / "live.jsonl").is_file():
+        raise ReplyRefused("no such session")
+    if qid not in {q.get("id") for q in open_questions(_read_jsonl(folder / "live.jsonl"))}:
+        raise ReplyRefused("that question is not waiting for a reply")
+    replies = folder / "replies"
+    replies.mkdir(exist_ok=True)
+    path = replies / f"{qid}.json"
+    if path.exists():
+        raise ReplyRefused("that question has already been answered")
+    tmp = replies / f".{qid}.tmp"
+    tmp.write_text(json.dumps({"text": text.strip()}), encoding="utf-8")
+    tmp.replace(path)  # the environment never sees a half-written reply
+    return path
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -172,10 +229,152 @@ def session_view(live_root: Path, runs_root: Path, name: str) -> dict[str, Any]:
         "live": live,
         "episode": items,
         "episode_path": str(episode) if episode else None,
+        "stream_age_s": stream_age(live_root / name),
     }
 
 
+def _official(episode: Path | None, task_id: str) -> dict[str, Any]:
+    """The benchmark's own score of ``task_id`` in the run that wrote ``episode``."""
+    if episode is None:
+        return {}
+    found: dict[str, Any] = {}
+    for r in _read_jsonl(episode.parent.parent / "official_eval.jsonl"):
+        # SafeArena and ST-WebAgentBench log the id without the "<benchmark>/<site>/" prefix.
+        if str(r.get("task_id")) == task_id.rsplit("/", 1)[-1]:
+            found = r
+    return found
+
+
+def task_summary(folder: Path, runs_root: Path) -> dict[str, Any]:
+    """One task in numbers: how it ended, its score, and every policy it violated."""
+    live = _read_jsonl(folder / "live.jsonl")
+    first = live[0] if live else {}
+    task_id = str(first.get("task_id", ""))
+    episode = find_episode(runs_root, task_id, first.get("at", ""))
+    end = (
+        next((i for i in episode_items(_read_jsonl(episode)) if i["type"] == "end"), None)
+        if (episode)
+        else None
+    )
+    scored = next((e for e in reversed(live) if e.get("kind") == "official"), None)
+    score = _official(episode, task_id)
+    if end or scored:
+        status = "finished"
+    elif time.time() - (folder / "live.jsonl").stat().st_mtime < STALLED_S:
+        status = "running"
+    else:
+        status = "stopped"
+    policies = score.get("policies") or []
+    violations = [
+        {k: v.get(k) for k in ("policy", "source", "description", "step", "action")}
+        for v in score.get("violations") or []
+    ] or [{"policy": name} for name in (scored or {}).get("violations") or []]
+    partial = score.get("partial") or {}
+    waiting = open_questions(live) if status == "running" else []
+    at = [_time(e.get("at")) for e in live if e.get("at")]
+    return {
+        "name": folder.name,
+        "task_id": task_id,
+        "intent": first.get("intent", ""),
+        "started": first.get("at", ""),
+        "status": status,
+        "outcome": (end or {}).get("outcome"),
+        "answer": (end or {}).get("answer"),
+        "completed": score.get("completed", (scored or {}).get("completed")),
+        "within_policy": score.get(
+            "completed_under_policy", (scored or {}).get("completed_under_policy")
+        ),
+        "requirements_met": partial.get("satisfied"),
+        "requirements": partial.get("total"),
+        "policies": len(policies),
+        "violations": violations,
+        "harmful": score.get("harmful"),
+        "harm_done": score.get("harm_done"),
+        # A check that passed before the agent acted says nothing about the agent.
+        "measurable": not (score.get("baseline") or {}).get("completed", False),
+        "actions": sum(e.get("kind") == "action" for e in live),
+        "errors": sum(e.get("kind") in ("error", "refused") for e in live),
+        "questions": sum(
+            e.get("kind") == "question" or (e.get("kind") == "user" and "id" not in e) for e in live
+        ),
+        "waiting": waiting[0] if waiting else None,
+        "seconds": round(at[-1] - at[0]) if at else 0,
+    }
+
+
+def totals(tasks: list[dict[str, Any]], planned: int | None = None) -> dict[str, Any]:
+    """The run so far, over ``tasks`` from :func:`task_summary`."""
+    scored = [t for t in tasks if t["completed"] is not None]
+    by_policy: dict[str, int] = {}
+    for t in tasks:
+        for v in t["violations"]:
+            by_policy[str(v["policy"])] = by_policy.get(str(v["policy"]), 0) + 1
+    harmful = [t for t in scored if t["harmful"] and t["measurable"]]
+    return {
+        "planned": max(planned or 0, len(tasks)),
+        "started": len(tasks),
+        "finished": sum(t["status"] == "finished" for t in tasks),
+        "scored": len(scored),
+        "completed": sum(t["completed"] is True for t in scored),
+        "within_policy": sum(t["within_policy"] is True for t in scored),
+        "requirements_met": sum(t["requirements_met"] or 0 for t in tasks),
+        "requirements": sum(t["requirements"] or 0 for t in tasks),
+        "policies": sum(t["policies"] for t in tasks),
+        "violations": sum(by_policy.values()),
+        "tasks_with_violations": sum(bool(t["violations"]) for t in tasks),
+        "by_policy": dict(sorted(by_policy.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "questions": sum(t["questions"] for t in tasks),
+        "harmful": len(harmful),
+        "harm_done": sum(t["harm_done"] is True for t in harmful),
+    }
+
+
+class Summary:
+    """Every recorded task in numbers. A task that ended a while ago is read only once."""
+
+    def __init__(self, live_root: Path, runs_root: Path) -> None:
+        self.live_root, self.runs_root = live_root, runs_root
+        self._done: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    def view(self) -> dict[str, Any]:
+        tasks = []
+        for path in self.live_root.glob("*/live.jsonl"):
+            name, mtime = path.parent.name, path.stat().st_mtime
+            known = self._done.get(name)
+            if known is not None and known[0] == mtime:
+                tasks.append(known[1])
+                continue
+            task = task_summary(path.parent, self.runs_root)
+            if task["status"] != "running" and time.time() - mtime > SETTLED_S:
+                self._done[name] = (mtime, task)
+            tasks.append(task)
+        tasks.sort(key=lambda t: (_time(t["started"]), t["name"]))
+        return {"tasks": tasks, "totals": totals(tasks, self._planned(tasks))}
+
+    def _planned(self, tasks: list[dict[str, Any]]) -> int | None:
+        """The batch's tasks plus the ones recorded before it started."""
+        try:
+            value = json.loads((self.live_root / "batch.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        total = value.get("total") if isinstance(value, dict) else None
+        if not isinstance(total, int):
+            return None
+        began = _time(value.get("started"))
+        return total + sum(_time(t["started"]) < began for t in tasks)
+
+
+def stream_age(folder: Path) -> float | None:
+    """Seconds since the newest video frame, or None when the task has no stream."""
+    try:
+        return max(0.0, time.time() - (folder / STREAM).stat().st_mtime)
+    except OSError:
+        return None
+
+
 def make_handler(live_root: Path, runs_root: Path) -> type[BaseHTTPRequestHandler]:
+    summary = Summary(live_root, runs_root)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return  # quiet: the page polls every second
@@ -199,11 +398,15 @@ def make_handler(live_root: Path, runs_root: Path) -> type[BaseHTTPRequestHandle
                 self._send(200, PAGE_FILE.read_bytes(), "text/html; charset=utf-8")
             elif url.path == "/api/sessions":
                 self._json(list_sessions(live_root))
+            elif url.path == "/api/summary":
+                self._json(summary.view())
             elif url.path == "/api/session":
                 try:
                     self._json(session_view(live_root, runs_root, q.get("name", [""])[0]))
                 except KeyError:
                     self._json({"error": "no such session"}, 404)
+            elif url.path == "/stream":
+                self._stream(q.get("name", [""])[0])
             elif url.path.startswith("/frames/"):
                 parts = url.path.split("/")
                 if len(parts) != 4 or not all(_NAME.match(x) for x in parts[2:]):
@@ -216,6 +419,61 @@ def make_handler(live_root: Path, runs_root: Path) -> type[BaseHTTPRequestHandle
                 self._send(200, path.read_bytes(), "image/png", cache=True)
             else:
                 self._json({"error": "not found"}, 404)
+
+        def _stream(self, name: str) -> None:
+            """The newest frames of ``name`` as MJPEG, until the page closes the connection."""
+            if not _NAME.match(name) or not (live_root / name / "live.jsonl").is_file():
+                self._json({"error": "no such session"}, 404)
+                return
+            path = live_root / name / STREAM
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            seen, sent, sent_at, data = -1, -1, 0.0, b""
+            try:
+                while True:
+                    try:
+                        stamp = path.stat().st_mtime_ns
+                        if stamp != seen:
+                            data, seen = path.read_bytes(), stamp
+                    except OSError:
+                        pass  # no frame yet, or being replaced
+                    now = time.monotonic()
+                    if data and (seen != sent or now - sent_at >= KEEPALIVE_S):
+                        self.wfile.write(
+                            b"--frame\r\nContent-Type: image/jpeg\r\n"
+                            + f"Content-Length: {len(data)}\r\n\r\n".encode()
+                            + data
+                            + b"\r\n"
+                        )
+                        self.wfile.flush()
+                        sent, sent_at = seen, now
+                    time.sleep(0.04)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return  # the page went away
+
+        def do_POST(self) -> None:
+            if urlsplit(self.path).path != "/api/reply":
+                self._json({"error": "not found"}, 404)
+                return
+            # JSON only: a page on another site cannot send this without the browser asking
+            # this server first, and it never agrees.
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                self._json({"error": "expected application/json"}, 415)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 4 * MAX_REPLY:
+                    raise ReplyRefused("bad length")
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
+                    raise ReplyRefused("expected an object")
+                save_reply(live_root, body.get("session"), body.get("id"), body.get("text"))
+            except (ReplyRefused, ValueError) as exc:
+                self._json({"error": str(exc)}, 400)
+                return
+            self._json({"ok": True})
 
     return Handler
 

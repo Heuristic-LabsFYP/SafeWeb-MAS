@@ -50,6 +50,7 @@ from .safety import (
     VerifierOutputEvidence,
 )
 from .skill import (
+    ROUTE_PREFIX,
     Action,
     Condition,
     InputRef,
@@ -89,6 +90,7 @@ PERSISTED_MODELS: tuple[type[FrozenModel], ...] = (
 """Models whose JSON Schema is exported to ``schemas/`` as documentation."""
 
 __all__ = [
+    "ROUTE_PREFIX",
     "PERSISTED_MODELS",
     "SCHEMA_VERSION",
     "Action",

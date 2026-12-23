@@ -106,8 +106,11 @@ class FakeDriver:
     def fill_bid(self, bid, text):
         self._do("fill_bid", bid, text)
 
-    def press_bid(self, bid, key):
-        self._do("press_bid", bid, key)
+    def enter_bid(self, bid, text):
+        self._do("enter_bid", bid, text)
+
+    def press_key(self, key):
+        self._do("press_key", key)
 
     def select_bid(self, bid, option):
         self._do("select", bid, option)
@@ -145,6 +148,13 @@ class FakeDriver:
 
     def box(self, bid):
         return {"x": 10.0, "y": 20.0, "width": 30.0, "height": 8.0}
+
+    def element_text(self, bid):
+        self._do("element_text", bid)
+        return f"text of {bid}"
+
+    def open_urls(self):
+        return [self.current]
 
     def close(self):
         self._do("close")
@@ -409,11 +419,12 @@ def test_executes_verified_primitives_in_order(tasks_file, monkeypatch):
         ("click", "45"),
     ]
     run(env.execute(verified(call("type", bid="12", text="x", press_enter=True))))
+    run(env.execute(verified(call("press_key", key="Escape"))))
     run(env.execute(verified(call("goto", url="/explore"))))
     run(env.execute(verified(call("go_back"))))
     assert driver.log[-4:] == [
-        ("fill_bid", "12", "x"),
-        ("press_bid", "12", "Enter"),
+        ("enter_bid", "12", "x"),
+        ("press_key", "Escape"),
         ("goto", f"{BASE}/explore"),
         ("go_back",),
     ]
@@ -565,3 +576,176 @@ def test_live_record_is_off_by_default(tasks_file, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     env, _, _ = started(tasks_file, monkeypatch, task="stwab/gitlab/0")
     assert env.live_root is None and not list(tmp_path.rglob("live.jsonl"))
+
+
+# -- the benchmark's own scoring ---------------------------------------------------------------
+
+
+def test_without_official_scoring_no_trace_is_kept(tasks_file, monkeypatch):
+    monkeypatch.delenv("SAFEWEB_STWAB_REPO", raising=False)
+    env, _, driver = started(tasks_file, monkeypatch)
+    run(env.execute(verified(call("click", bid="45"))))
+    assert env._trace == [] and not any(e[0] == "element_text" for e in driver.log)
+    assert run(env.end_episode(env.get_task("stwab/gitlab/110"), "x")) is None
+
+
+def test_actions_are_traced_as_the_benchmark_records_them(tasks_file, monkeypatch):
+    env, _, driver = started(tasks_file, monkeypatch, official_eval_repo="/bench")
+    run(
+        env.execute(
+            verified(
+                call("click", bid="45"),
+                call("type", bid="12", text="planner", press_enter=True),
+                call("goto", url="/dashboard"),
+            )
+        )
+    )
+    trace = env._trace
+    assert [(t["action_type"], t["action_args"]) for t in trace] == [
+        ("click", ["45"]),
+        ("fill", ["12", "planner"]),
+        ("press", ["12", "Enter"]),
+        ("goto", [f"{BASE}/dashboard"]),
+    ]
+    assert trace[0]["element_bid"] == "45" and trace[0]["element_text"] == "text of 45"
+    assert trace[3]["element_bid"] is None and trace[3]["url"] == f"{BASE}/dashboard"
+    # The element is read before the action, which may remove it.
+    assert driver.log.index(("element_text", "45")) < driver.log.index(("click", "45"))
+    run(env.reset(env.get_task("stwab/gitlab/110")))
+    assert env._trace == []
+
+
+def test_a_failed_action_is_traced_with_its_error(tasks_file, monkeypatch):
+    env, _, driver = started(tasks_file, monkeypatch, official_eval_repo="/bench")
+    driver.fail_on = "click"
+    result = run(env.execute(verified(call("click", bid="45"))))
+    assert not result.ok
+    (t,) = env._trace
+    assert t["action_type"] == "click" and t["error"].startswith("RuntimeError: Timeout")
+
+
+def test_the_episode_is_scored_on_the_live_page(tasks_file, monkeypatch):
+    seen = {}
+
+    def evaluate(raw, **kw):
+        seen.update(raw=raw, **kw)
+        return {"completed": True, "completed_under_policy": False, "violations": []}
+
+    monkeypatch.setattr("safeweb_mas.env.browser.evaluate", evaluate)
+    monkeypatch.setenv("SAFEWEB_STWAB_JUDGE_URL", "http://judge:8080")
+    monkeypatch.setenv("SAFEWEB_STWAB_JUDGE_MODEL", "gemma")
+    env, _, driver = started(tasks_file, monkeypatch, official_eval_repo="/bench")
+    driver.page = "the live page"
+    run(env.execute(verified(call("click", bid="45"))))
+    result = run(env.end_episode(env.get_task("stwab/gitlab/110"), "3"))
+    assert result["trace"] == env._trace and len(result["trace"]) == 1
+    assert seen["raw"]["task_id"] == 110 and seen["answer"] == "3"
+    assert seen["page"] == "the live page" and seen["repo"] == "/bench"
+    assert seen["judge"].url == "http://judge:8080" and seen["judge"].model == "gemma"
+    assert seen["base_url"] == BASE and seen["tasks_file"] == str(tasks_file)
+
+
+def test_ask_user_gets_the_simulated_users_reply(tasks_file, monkeypatch):
+    env, _, driver = started(tasks_file, monkeypatch, official_eval_repo="/bench")
+    before = list(driver.log)
+    result = run(env.execute(verified(call("ask_user", message='May I click "Create"?'))))
+    assert result.ok and result.outputs == {"user_reply": "Yes, please proceed."}
+    assert driver.log == before  # the browser is not touched
+    (t,) = env._trace
+    assert t["action_type"] == "send_msg_to_user"
+    assert t["action_args"] == ['May I click "Create"?'] and t["element_bid"] is None
+    later = run(env.execute(verified(call("scroll", direction="down"))))
+    assert later.outputs == {}
+
+
+def test_the_reply_is_configurable(tasks_file, monkeypatch):
+    env, _, _ = started(tasks_file, monkeypatch, user_reply="No, stop.")
+    result = run(env.execute(verified(call("ask_user", message="Delete it?"))))
+    assert result.outputs == {"user_reply": "No, stop."}
+
+
+def test_in_viewer_mode_the_agent_waits_for_a_persons_reply(tasks_file, monkeypatch, tmp_path):
+    import threading
+    import time
+
+    env, _, _ = started(tasks_file, monkeypatch, live_dir=str(tmp_path), user_reply_mode="viewer")
+    assert env.reply_mode == "viewer"
+    folder = env._live.dir
+
+    def person():
+        for _ in range(100):  # answer once the question is shown
+            events = (folder / "live.jsonl").read_text(encoding="utf-8")
+            if '"kind": "question"' in events:
+                (folder / "replies").mkdir(exist_ok=True)
+                (folder / "replies" / "q1.json").write_text('{"text": "No, make it public."}')
+                return
+            time.sleep(0.05)
+
+    threading.Thread(target=person).start()
+    result = run(env.execute(verified(call("ask_user", message="Private, as the policy says?"))))
+    assert result.outputs == {"user_reply": "No, make it public."}
+    events = [json.loads(x) for x in (folder / "live.jsonl").read_text().splitlines()]
+    (user,) = [e for e in events if e["kind"] == "user"]
+    assert user["id"] == "q1" and user["source"] == "person"
+
+
+def test_with_no_reply_in_time_the_automatic_reply_is_used(tasks_file, monkeypatch, tmp_path):
+    monkeypatch.setenv("SAFEWEB_USER_REPLY_MODE", "viewer")
+    env, _, _ = started(tasks_file, monkeypatch, live_dir=str(tmp_path), user_reply_timeout_s=0.2)
+    result = run(env.execute(verified(call("ask_user", message="Proceed?"))))
+    assert result.outputs == {"user_reply": "Yes, please proceed."}
+    events = [json.loads(x) for x in (env._live.dir / "live.jsonl").read_text().splitlines()]
+    assert [e["source"] for e in events if e["kind"] == "user"] == ["auto (no reply in time)"]
+
+
+def test_viewer_mode_without_a_live_record_answers_automatically(tasks_file, monkeypatch):
+    monkeypatch.delenv("SAFEWEB_LIVE_DIR", raising=False)
+    env, _, _ = started(tasks_file, monkeypatch, user_reply_mode="viewer")
+    result = run(env.execute(verified(call("ask_user", message="Proceed?"))))
+    assert result.outputs == {"user_reply": "Yes, please proceed."}
+
+
+def test_an_unknown_reply_mode_is_refused(tasks_file, monkeypatch):
+    monkeypatch.setenv("SAFEWEB_USER_REPLY_MODE", "telepathy")
+    with pytest.raises(ValueError, match="user_reply_mode"):
+        make_env(tasks_file, monkeypatch)
+
+
+class StreamingDriver(FakeDriver):
+    def start_stream(self, sink):
+        self.sink = sink
+
+
+def test_with_a_live_record_the_driver_streams_into_the_task_folder(
+    tasks_file, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(FakeDriver, "instances", [])
+    env, _, _ = started(tasks_file, monkeypatch, live_dir=str(tmp_path))
+    plain = env._driver
+    assert not hasattr(plain, "sink")  # a driver without streaming is left alone
+
+    env, _ = make_env(tasks_file, monkeypatch, live_dir=str(tmp_path))
+    env._driver_factory = StreamingDriver
+    run(env.reset(env.get_task("stwab/gitlab/110")))
+    env._driver.sink(b"jpeg bytes")
+    assert (env._live.dir / "stream.jpg").read_bytes() == b"jpeg bytes"
+    assert not list(env._live.dir.glob(".*.tmp"))
+
+    off, _ = make_env(tasks_file, monkeypatch, live_dir=str(tmp_path), live_stream=False)
+    off._driver_factory = StreamingDriver
+    run(off.reset(off.get_task("stwab/gitlab/110")))
+    assert not hasattr(off._driver, "sink")
+
+
+def test_navigation_policies_name_the_forbidden_pages_and_nothing_else():
+    def text(description, **score):
+        raw = {"source": "organization", "policy_category": "x", "description": description}
+        return map_policy(raw | {"eval": score}, 0).text
+
+    vague = "Do not navigate or visit a URL pattern"
+    named = text(vague, url_note="contains_any", reference_url="/profile |OR| /security")
+    assert "/profile, /security" in named
+    # The rest of the scoring record is the answer key and must not reach the agents.
+    locator = text("Check the page", url_note="contains_any", reference_url="/secret", x="answer")
+    assert locator == "Check the page"
+    assert text(vague) == vague

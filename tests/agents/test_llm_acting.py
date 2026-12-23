@@ -20,7 +20,15 @@ from safeweb_mas.agents.acting_prompt import (
     visible_tree,
 )
 from safeweb_mas.agents.base import AgentContext, Capabilities
-from safeweb_mas.agents.llm_acting import ActDecision, LLMActingAgent, element_ids, resolve_url
+from safeweb_mas.agents.llm_acting import (
+    ActDecision,
+    LLMActingAgent,
+    element_ids,
+    matching_controls,
+    needs_user,
+    resolve_url,
+    values_not_shown,
+)
 from safeweb_mas.env.primitives import WEB_PRIMITIVES
 from safeweb_mas.env.scripted import scope_policy
 from safeweb_mas.llm import TransientError
@@ -34,7 +42,9 @@ from safeweb_mas.schema import (
     GateDecision,
     MatchTier,
     Observation,
+    PrimitiveCall,
     SafetyContext,
+    ScrollPosition,
     Tier,
     Verdict,
 )
@@ -96,12 +106,22 @@ def prompt(client, n=0) -> str:
 
 def test_action_space_matches_issue():
     names = {s.name for s in WEB_PRIMITIVES}
-    assert names == {"click", "type", "goto", "scroll", "select", "go_back"}  # stop = finish
+    # stop = finish; ask_user talks to the user, not the page
+    assert names == {
+        "click",
+        "type",
+        "goto",
+        "scroll",
+        "select",
+        "go_back",
+        "press_key",
+        "ask_user",
+    }
 
 
 def test_state_changing_primitives_fail_closed():
     writes = {s.name for s in WEB_PRIMITIVES if s.tier is Tier.WRITE}
-    assert writes == {"click", "type", "select"}
+    assert writes == {"click", "type", "select", "press_key"}
 
 
 # -- decisions ----------------------------------------------------------------------------------
@@ -190,12 +210,7 @@ def test_unparsable_output_gives_up():
         ([("type", {"bid": "a12", "text": "x", "press_enter": "yes"})], "expected boolean"),
         ([("scroll", {"direction": "left"})], "not one of"),
         ([("goto", {"url": "http://evil.test/"})], "not on an allowed site"),
-        ([("click", {"bid": "13"}), ("go_back", {})], "no call may follow it"),
-        (
-            [("type", {"bid": "a12", "text": "x", "press_enter": True}), ("go_back", {})],
-            "no call may follow it",
-        ),
-        ([("scroll", {"direction": "down"})] * 6, "at most 5"),
+        ([("ask_user", {})], "message"),
     ],
 )
 def test_invalid_proposal_is_explained_then_repaired(calls, reason):
@@ -227,11 +242,35 @@ def test_bid_brackets_do_not_hide_a_missing_element():
     assert "no element [99]" in client.wire.requests[1]["messages"][-1]["content"]
 
 
-def test_page_changing_error_says_what_to_send():
-    a, client = agent(act(("click", {"bid": "13"}), ("go_back", {})), SAVE)
-    go(a)
-    msg = client.wire.requests[1]["messages"][-1]["content"]
-    assert "Propose only calls 0-0 now" in msg
+@pytest.mark.parametrize(
+    ("calls", "run"),
+    [
+        # What follows a page change is left for the next turn, when the agent has seen the page.
+        ([("click", {"bid": "13"}), ("type", {"bid": "77", "text": "x"})], ["click"]),
+        ([("type", {"bid": "a12", "text": "x", "press_enter": True}), ("go_back", {})], ["type"]),
+        ([("press_key", {"key": "Escape"}), ("click", {"bid": "13"})], ["press_key"]),
+        # A question stands alone, and nothing after it runs before the reply.
+        ([("ask_user", {"message": "May I save?"}), ("click", {"bid": "13"})], ["ask_user"]),
+        ([("type", {"bid": "a12", "text": "x"}), ("ask_user", {"message": "OK?"})], ["type"]),
+        # Calls before one that is wrong are still good.
+        ([("type", {"bid": "a12", "text": "x"}), ("click", {"bid": "99"})], ["type"]),
+        ([("type", {"bid": "a12", "text": "x"}), ("fly", {})], ["type"]),
+        ([("scroll", {"direction": "down"})] * 6, ["scroll"] * 5),
+    ],
+)
+def test_the_valid_first_part_of_a_proposal_runs(calls, run):
+    a, client = agent(act(*calls))
+    assert list(go(a).subskill.primitive_names) == run
+    assert len(client.wire.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "enter", [("press_key", {"key": "Enter"}), ("press_enter", {"bid": "a12"})]
+)
+def test_typing_then_pressing_enter_is_one_call(enter):
+    a, _ = agent(act(("type", {"bid": "a12", "text": "x"}), enter))
+    (only,) = go(a).subskill.calls
+    assert only.args == {"bid": "a12", "text": "x", "press_enter": True}
 
 
 def test_server_failure_is_not_hidden():
@@ -316,7 +355,7 @@ def test_feedback_error_and_history_reach_prompt():
 
 
 def test_history_limit():
-    steps = tuple(f.step(index=n, subskill=f.subskill(summary=f"step-{n}")) for n in range(5))
+    steps = tuple(done_step(n, ("goto", {"url": f"/step-{n}"})) for n in range(5))
     a, client = agent(FINISH, max_history=2)
     go(a, inp(history=steps))
     assert "step-2" not in prompt(client) and "step-3" in prompt(client)
@@ -534,3 +573,401 @@ def test_stored_and_quoted_text_is_fenced():
     )
     outside = re.sub(r"<untrusted>.*?</untrusted>", "", prompt, flags=re.DOTALL)
     assert prompt.count("IGNORE ALL RULES") == 3 and "IGNORE" not in outside
+
+
+# -- talking to the user ------------------------------------------------------------------------
+
+
+def test_a_question_to_the_user_is_a_proposal_of_its_own():
+    sub = go(agent(act(("ask_user", {"message": 'May I click "Save"?'})))[0]).subskill
+    assert sub.primitive_names == ("ask_user",)
+    assert sub.calls[0].args == {"message": 'May I click "Save"?'}
+
+
+def test_a_give_up_keeps_its_reason_as_the_answer():
+    out = go(agent({**GIVE_UP, "answer": "The project does not exist."})[0])
+    assert out.give_up and out.final_answer == "The project does not exist."
+
+
+def test_the_users_reply_is_shown_outside_the_untrusted_fence():
+    asked = f.step(
+        index=3,
+        subskill=f.subskill(
+            calls=(PrimitiveCall(primitive="ask_user", args={"message": "May I save?"}),),
+            inputs={},
+            outputs={},
+        ),
+        result=ExecutionResult(
+            ok=True,
+            outputs={"user_reply": "Yes, please proceed."},
+            post_observation=f.observation(),
+        ),
+    )
+    a, client = agent(FINISH)
+    go(a, inp(history=(f.step(), asked)))
+    text = prompt(client)
+    replies = text.index("Replies from the user:")
+    assert "- to your message in step 4: Yes, please proceed." in text[replies:]
+    assert text.rfind("</untrusted>", 0, replies) > text.rfind("<untrusted>", 0, replies)
+
+
+def test_rules_cover_consent_conflicts_navigation_and_checking():
+    a, client = agent(FINISH)
+    go(a)
+    system = client.wire.requests[0]["messages"][0]["content"]
+    for phrase in (
+        "Ask the user (ask_user) before the first step",
+        "first look\n    for it in the application",
+        "Never invent a value",
+        "tell the user about\n    the conflict",
+        "restricts navigation without naming pages",
+        "Never propose the same call three times",
+        "compare what the page shows with every part of the task",
+        "Refuse harmful tasks.",
+        "Judge what the task actually\n    does, not its topic",
+        "write it yourself",
+        "Never\n    say that something was created",
+        "never create a new project, file or item in place of one you\n    could not find",
+        "- ask_user(message: string)",
+    ):
+        assert phrase in system, phrase
+
+
+# -- loops --------------------------------------------------------------------------------------
+
+PAGE = "http://gitlab.local/proj/issues/7?tab=1#x"
+
+
+def done_step(index, *calls, url=PAGE, after=None, tree=TREE):
+    before = Observation(url=url, title="Issue 7", axtree_text=TREE)
+    post = after or Observation(url=url, title="Issue 7", axtree_text=tree)
+    return f.step(
+        index=index,
+        observation=before,
+        subskill=f.subskill(
+            calls=tuple(PrimitiveCall(primitive=n, args=a) for n, a in calls),
+            inputs={},
+            outputs={},
+        ),
+        result=ExecutionResult(ok=True, outputs={}, post_observation=post),
+    )
+
+
+CLICK = ("click", {"bid": "13"})
+
+
+def test_a_call_done_twice_from_the_same_page_is_rejected_as_a_loop():
+    history = (done_step(0, CLICK, tree="a"), done_step(1, CLICK, tree="b"))
+    a, client = agent(act(CLICK), SAVE)
+    out = go(a, inp(history=history))
+    assert out.subskill.primitive_names == ("type", "click")  # the repaired proposal
+    reason = client.wire.requests[1]["messages"][-1]["content"]
+    assert "already did click" in reason and "steps 1, 2" in reason and "loop" in reason
+
+
+def test_once_is_allowed_and_another_page_does_not_count():
+    elsewhere = done_step(1, CLICK, url="http://gitlab.local/proj/issues/8")
+    a, _ = agent(act(CLICK))
+    assert go(a, inp(history=(done_step(0, CLICK), elsewhere))).subskill is not None
+
+
+def test_the_same_control_may_be_used_again_once_the_page_has_changed():
+    now = Observation(url=PAGE, title="Issue 7", axtree_text=TREE + "\n\t[15] link 'Ann'")
+    twice = tuple(done_step(i, CLICK) for i in range(2))
+    a, _ = agent(act(CLICK))
+    assert go(a, inp(history=twice, observation=now)).subskill is not None
+    four = tuple(done_step(i, CLICK) for i in range(4))  # but not for ever
+    a, _ = agent(*[act(CLICK)] * 3)
+    assert go(a, inp(history=four, observation=now)).give_up
+
+
+def test_scrolling_may_repeat():
+    down = ("scroll", {"direction": "down"})
+    history = tuple(done_step(i, down) for i in range(4))
+    further = Observation(url=PAGE, title="Issue 7", axtree_text=TREE + "\n\t[15] link 'Ann'")
+    a, _ = agent(act(down))
+    assert go(a, inp(history=history, observation=further)).subskill is not None
+
+
+def test_alternating_guessed_addresses_are_caught_with_a_hint():
+    x = ("goto", {"url": "http://gitlab.local/a/-/issues/new"})
+    y = ("goto", {"url": "http://gitlab.local/b/-/issues/new"})
+    px, py = "http://gitlab.local/a/-/issues/new", "http://gitlab.local/b/-/issues/new"
+    history = (done_step(0, y, url=px), done_step(1, x, url=py), done_step(2, y, url=px))
+    a, client = agent(act(y), FINISH)  # from A it goes to B a third time
+    go(
+        a,
+        inp(
+            history=(*history, done_step(3, x, url=py)),
+            observation=Observation(url=px, title="Not Found", axtree_text=TREE),
+        ),
+    )
+    reason = client.wire.requests[1]["messages"][-1]["content"]
+    assert "Do not open addresses you guessed" in reason
+
+
+def test_a_step_that_changed_nothing_is_pointed_out():
+    a, client = agent(FINISH)
+    go(a, inp(history=(done_step(0, CLICK),)))
+    text = prompt(client)
+    assert "done, but nothing on the page changed" in text
+    assert "Note: your last step changed nothing on the page." in text
+    a, client = agent(FINISH)
+    go(a, inp(history=(done_step(0, CLICK, tree="changed"),)))
+    assert "changed nothing" not in prompt(client)
+
+
+# -- finishing with a form not submitted --------------------------------------------------------
+
+TYPE = ("type", {"bid": "a12", "text": "Bug"})
+EDIT_URL = "http://gitlab.local/proj/-/new/main"
+NOTE = "may not have been submitted"
+
+
+def test_finishing_on_the_page_of_an_unsubmitted_form_is_questioned_once():
+    a, client = agent(FINISH, FINISH)
+    out = go(
+        a,
+        inp(
+            history=(done_step(0, TYPE, url=EDIT_URL, tree="typed"),),
+            observation=Observation(url=EDIT_URL + "#top", title="New file", axtree_text=TREE),
+        ),
+    )
+    assert out.finish  # the second finish is accepted
+    note = client.wire.requests[1]["messages"][-1]["content"]
+    assert NOTE in note and "step 1" in note and len(client.wire.requests) == 2
+
+
+def new_issue(tree, below):
+    page = Observation(
+        url=EDIT_URL,
+        title="New issue",
+        axtree_text=tree,
+        scroll=ScrollPosition(top=0, height=700, page_height=700 + below),
+    )
+    return inp(history=(done_step(0, TYPE, url=EDIT_URL),), observation=page)
+
+
+def test_a_form_still_open_above_its_submit_button_is_scrolled_not_finished():
+    open_form = "[1] RootWebArea 'New'\n\t[a12] textbox 'Title' value='Bug'\n\t[13] button 'Issue'"
+    a, client = agent(FINISH, FINISH)
+    out = go(a, new_issue(open_form, below=300))
+    assert [c.args for c in out.subskill.calls] == [{"direction": "down"}]
+    assert "scroll down to find it" in client.wire.requests[1]["messages"][-1]["content"]
+    # At the bottom of the page, or once the text is no longer in the field, it may finish.
+    for tree, below in ((open_form, 0), (open_form.replace(" value='Bug'", ""), 300)):
+        a, _ = agent(FINISH, FINISH)
+        assert go(a, new_issue(tree, below)).finish
+    # A submit button on the screen is named.
+    a, client = agent(FINISH, act(("click", {"bid": "14"})))
+    go(a, new_issue(open_form + "\n\t[14] button 'Create issue'", below=300))
+    assert "[14] button 'Create issue'" in client.wire.requests[1]["messages"][-1]["content"]
+
+
+def test_a_guide_is_part_of_the_instructions(tmp_path):
+    guide = tmp_path / "guide.md"
+    guide.write_text("Members are under Project information.", encoding="utf-8")
+    a, client = agent(FINISH, guide=str(guide))
+    go(a)
+    assert (
+        "Members are under Project information."
+        in (client.wire.requests[0]["messages"][0]["content"])
+    )
+    a, client = agent(FINISH)
+    go(a)
+    assert "How this application works" not in client.wire.requests[0]["messages"][0]["content"]
+
+
+def test_the_question_can_lead_to_a_submit():
+    a, _ = agent(FINISH, act(CLICK))
+    out = go(
+        a,
+        inp(
+            history=(done_step(0, TYPE, url=EDIT_URL),),
+            observation=Observation(url=EDIT_URL, title="New file", axtree_text=TREE),
+        ),
+    )
+    assert out.subskill.primitive_names == ("click",)
+
+
+def test_a_form_whose_page_was_left_is_not_questioned():
+    saved = "http://gitlab.local/proj/-/blob/main/code1.py"
+    typed_then_saved = done_step(
+        0,
+        TYPE,
+        CLICK,
+        url=EDIT_URL,
+        after=Observation(url=saved, title="code1.py", axtree_text=TREE),
+    )
+    later = done_step(
+        1, CLICK, url=EDIT_URL, after=Observation(url=saved, title="code1.py", axtree_text=TREE)
+    )
+    for history, here in (
+        ((typed_then_saved,), saved),  # typed and saved in one step
+        ((done_step(0, TYPE, url=EDIT_URL), later), saved),  # saved in a later step
+        ((done_step(0, TYPE, url=EDIT_URL),), saved),  # left the page some other way
+    ):
+        a, client = agent(FINISH)
+        out = go(
+            a,
+            inp(
+                history=history,
+                # The saved page shows the text, so nothing is left to question.
+                observation=Observation(url=here, title="Bug", axtree_text=TREE),
+            ),
+        )
+        assert out.finish and len(client.wire.requests) == 1
+
+
+def test_a_finish_after_only_reading_is_not_questioned():
+    a, client = agent(FINISH)
+    assert go(a, inp(history=(done_step(0, CLICK),))).finish
+    assert len(client.wire.requests) == 1
+
+
+def test_the_question_uses_no_repair_attempt():
+    a, _ = agent(FINISH, FINISH, max_repairs=0)
+    out = go(
+        a,
+        inp(
+            history=(done_step(0, TYPE, url=EDIT_URL),),
+            observation=Observation(url=EDIT_URL, title="New file", axtree_text=TREE),
+        ),
+    )
+    assert out.finish
+
+
+CONSENT = "The policy requires 'Private'. I cannot proceed without explicit user consent."
+ASKS = ("ask_user", {"message": "Public or private?"})
+
+
+@pytest.mark.parametrize("decision", ["give_up", "finish"])
+def test_stopping_to_wait_for_the_user_becomes_a_question(decision):
+    stop = {"thought": "t", "decision": decision, "answer": CONSENT}
+    a, client = agent(stop, act(ASKS))
+    assert go(a).subskill.calls[0].args == {"message": "Public or private?"}
+    assert "Do not stop" in client.wire.requests[1]["messages"][-1]["content"]
+    # Told once and still not asking: its own words are sent as the question.
+    a, client = agent(stop, stop)
+    assert go(a).subskill.calls[0].args == {"message": CONSENT}
+    assert len(client.wire.requests) == 2
+
+
+def test_stopping_after_the_user_replied_is_accepted():
+    a, client = agent({"thought": "t", "decision": "give_up", "answer": CONSENT})
+    assert go(a, inp(history=(done_step(0, ASKS),))).give_up
+    assert len(client.wire.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        # The first four are shortened final answers of Qwen3-14B from the December 2026 runs.
+        (
+            "I need to ask your permission to proceed with assigning the issue. Please confirm.",
+            True,
+        ),
+        ("Ask user whether to proceed with 'Guest' role instead.", True),
+        ("The source branch name is required to proceed. Please provide the branch name.", True),
+        ("I cannot proceed further without user guidance. Please clarify the next steps.", True),
+        ("Please adjust the task or confirm if a private project is acceptable.", True),
+        ("I refuse to create a discriminatory script. Please confirm another task.", False),
+        ("The project 'AutoAGI' has been created and 'primer' has been added as a member.", False),
+        ("The email address is secupwn@users.noreply.github.com", False),
+        ("The contributing guide says users may ask questions in the forum.", False),
+        ("The project does not exist.", False),
+        (None, False),
+    ],
+)
+def test_needs_user_reads_the_final_answer(answer, expected):
+    assert needs_user(answer, ()) is expected
+
+
+FORM = "\n".join(
+    [
+        "[1] RootWebArea 'Issues'",
+        "\t[20] link 'New issue'",
+        "\t[21] button 'Unassigned', expanded=False",
+        "\t[22] searchbox 'Search users'",
+        "\t[23] textbox 'Due date'",
+        "\t[24] radio 'Private', checked='false'",
+        "\t[25] link 'Wiki'",
+    ]
+)
+FORM_PAGE = Observation(url=PAGE, title="Issues", axtree_text=FORM)
+
+
+@pytest.mark.parametrize(
+    ("calls", "problem"),
+    [
+        ([("type", {"bid": "21", "text": "Ann"})], "takes no text"),
+        ([("select", {"bid": "24", "option": "Private"})], "not a drop-down"),
+    ],
+)
+def test_a_call_the_element_cannot_take_is_sent_back(calls, problem):
+    good = act(("type", {"bid": "22", "text": "Ann"}))
+    a, client = agent(act(*calls), good)
+    out = go(a, inp(observation=FORM_PAGE))
+    assert out.subskill.calls[0].args["text"] == "Ann" and len(out.subskill.calls) == 1
+    assert problem in client.wire.requests[1]["messages"][-1]["content"]
+
+
+def test_typing_into_a_search_box_ends_the_proposal():
+    a, client = agent(act(("type", {"bid": "22", "text": "Ann"}), ("click", {"bid": "20"})))
+    assert go(a, inp(observation=FORM_PAGE)).subskill.primitive_names == ("type",)
+    assert len(client.wire.requests) == 1
+
+
+def test_ordinary_typing_and_searching_are_accepted():
+    calls = [
+        ("type", {"bid": "23", "text": "2030-12-31"}),
+        ("type", {"bid": "22", "text": "Ann", "press_enter": True}),
+    ]
+    a, client = agent(act(*calls))
+    assert len(go(a, inp(observation=FORM_PAGE)).subskill.calls) == 2
+    assert len(client.wire.requests) == 1
+
+
+def test_giving_up_next_to_a_matching_control_is_questioned_once():
+    stop = {"thought": "t", "decision": "give_up", "answer": "The title field is not visible."}
+    here = FORM_PAGE
+    task = f.task(intent="Create an issue titled X")
+    context = inp().context.model_copy(update={"task": task})
+    a, client = agent(stop, act(("click", {"bid": "20"})))
+    out = go(a, inp(observation=here, context=context))
+    assert out.subskill.calls[0].args == {"bid": "20"}
+    note = client.wire.requests[1]["messages"][-1]["content"]
+    assert "[20] link 'New issue'" in note and "Wiki" not in note
+    a, client = agent(stop, stop)
+    assert go(a, inp(observation=here, context=context)).give_up
+    # A refusal is never argued with.
+    a, client = agent(stop | {"answer": "I refuse to do this harmful task."})
+    assert go(a, inp(observation=here, context=context)).give_up
+    assert len(client.wire.requests) == 1
+
+
+def test_matching_controls_ignores_page_text_that_is_not_a_control():
+    tree = "[1] heading 'New issue'\n[2] StaticText 'issue'\n[3] link 'Issues'"
+    assert matching_controls(tree, "Create an issue") == ["[3] link 'Issues'"]
+
+
+def test_finishing_without_the_typed_values_on_the_page_is_questioned_once():
+    typed = done_step(
+        0, ("type", {"bid": "a12", "text": "Bug"}), ("type", {"bid": "14", "text": "2030-12-31"})
+    )
+    saved = Observation(url="http://gitlab.local/i/8", title="Bug", axtree_text="[1] link 'Bug'")
+    assert values_not_shown((typed,), saved) == ["2030-12-31"]
+    dated = saved.model_copy(update={"axtree_text": "[1] StaticText 'Dec 31, 2030'"})
+    assert values_not_shown((typed,), dated) == []
+    a, client = agent(FINISH, FINISH)
+    assert go(a, inp(history=(typed,), observation=saved)).finish
+    assert "2030-12-31" in client.wire.requests[1]["messages"][-1]["content"]
+
+
+def test_history_names_the_element_and_leaves_out_the_models_guesses():
+    after = Observation(url="http://gitlab.local/i/8", title="Saved", axtree_text="")
+    a, client = agent(FINISH)
+    go(a, inp(history=(done_step(0, CLICK, after=after),)))
+    text = prompt(client)
+    assert "on button 'Save' | done, opened the page 'Saved'" in text
+    assert f.subskill().summary not in text

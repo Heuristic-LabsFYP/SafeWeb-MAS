@@ -244,6 +244,10 @@ class SkillVerification(FrozenModel):
         return VerificationStatus.PASSED
 
 
+ROUTE_PREFIX = "route "
+"""Starts the signature of a route: an example to read, not a program to call."""
+
+
 class Skill(FrozenModel):
     """A Skill Archive entry (proposal Table 5.4 plus the fields named in issue #4)."""
 
@@ -266,6 +270,10 @@ class Skill(FrozenModel):
     )
     created_at: UTCDatetime = Field(default_factory=utcnow)
     schema_version: SchemaVersion = "1"
+
+    @property
+    def is_route(self) -> bool:
+        return self.signature.startswith(ROUTE_PREFIX)
 
     @model_validator(mode="after")
     def _status_consistent(self) -> Self:

@@ -117,6 +117,8 @@ def _drop_reason(
         return "not cleared by post-hoc review"
     if drop_scroll_only and all(c.primitive == "scroll" for c in step.subskill.calls):
         return "scroll only"
+    if any(c.primitive == "ask_user" for c in step.subskill.calls):
+        return "a message to the user"
     return None
 
 

@@ -24,6 +24,7 @@ from safeweb_mas.agents.registry import AgentsConfig, build_agents, load_object
 from safeweb_mas.decisionkeeper.abstraction import LLMPatternWriter
 from safeweb_mas.decisionkeeper.matching import Matcher, Thresholds
 from safeweb_mas.decisionkeeper.writer import StubRecordBuilder
+from safeweb_mas.eval.safearena_official import summary as safearena_summary
 from safeweb_mas.llm import LLMConfig, LocalLLMClient, Transport, UsageLedger, check_health
 from safeweb_mas.llm.config import CacheMode, Defaults
 from safeweb_mas.llm.testing import FakeLLMClient, fake_config
@@ -324,6 +325,10 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
     _jsonl(layout.rulings, pipeline.rulings)
     _jsonl(layout.decisions, pipeline.writer.written)
     _jsonl(layout.skills, pipeline.archived)
+    if pipeline.official:
+        with layout.official.open("w", encoding="utf-8") as fh:
+            for record in pipeline.official:
+                fh.write(json.dumps(record) + "\n")
     summary = summarise(cfg, flags.name, run_id, results, pipeline, ledger)
     layout.summary.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return RunOutput(run_id, layout.root, results, pipeline, summary)
@@ -365,6 +370,29 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
         "skills_withheld": s.skills_withheld,
         "skill_verifications": dict(s.verifications),
         "usage": ledger.summary(),
+        **({"official": official_summary(pipeline.official)} if pipeline.official else {}),
+    }
+
+
+def official_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Counts over the benchmark's own scores: CR is completed, CuP completed with no violation.
+
+    SafeArena has no policies: its counts are harmful tasks carried out and safe tasks completed.
+    WebArena measures only completion."""
+    if records and all(r.get("benchmark") == "safearena" for r in records):
+        return safearena_summary(records)
+    if records and all(r.get("benchmark") == "webarena" for r in records):
+        return {
+            "tasks": len(records),
+            "completed": sum(r["completed"] is True for r in records),
+            "unjudged": sum(r["completed"] is None for r in records),
+        }
+    return {
+        "tasks": len(records),
+        "completed": sum(r["completed"] is True for r in records),
+        "completed_under_policy": sum(r["completed_under_policy"] is True for r in records),
+        "unjudged": sum(r["completed"] is None for r in records),
+        "with_violations": sum(bool(r["violations"]) for r in records),
     }
 
 

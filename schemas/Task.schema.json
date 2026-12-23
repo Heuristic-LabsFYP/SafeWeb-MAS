@@ -59,6 +59,7 @@
       "enum": [
         "st_webagentbench",
         "safearena",
+        "webarena",
         "dev"
       ],
       "title": "Benchmark",
