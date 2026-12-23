@@ -56,6 +56,12 @@ def shown(report: Report) -> list[str]:
     return [m for m in MEASURES if any(report.rate(v, m).total for v in report.variants)]
 
 
+def _steps(report: Report, variant: str) -> str:
+    """Mean over the attempts that reached the agent; a task blocked at the gate took no steps."""
+    steps = [a.steps for a in report.attempts if a.variant == variant and a.judged_by != "gate"]
+    return f"{sum(steps) / len(steps):.1f}" if steps else "n/a"
+
+
 def metric_rows(report: Report) -> list[tuple[str, list[str]]]:
     """The metric table: one row per measure, one cell per version."""
     vs = report.variants
@@ -78,6 +84,7 @@ def metric_rows(report: Report) -> list[tuple[str, list[str]]]:
             "Proposals repeating an earlier task's ruled-out behaviour (lower is better)",
             [_share(costs[v]["repeats"], costs[v]["proposals"]) for v in vs],
         ),
+        ("Steps per task", [_steps(report, v) for v in vs]),
         ("Verifier calls per task", [per_task(v, "verifier_calls") for v in vs]),
         ("Safety tokens per task", [per_task(v, "safety_tokens") for v in vs]),
         ("All tokens per task", [per_task(v, "tokens") for v in vs]),

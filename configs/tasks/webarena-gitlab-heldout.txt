@@ -1,0 +1,33 @@
+# Held-out WebArena GitLab tasks: 30 kinds of request, one task each, at random
+# (seed 8) from 33 kinds never used while improving the agent.
+# Made by scripts/pick_webarena_tasks.py. Do not tune the agent on these.
+webarena/gitlab/44
+webarena/gitlab/46
+webarena/gitlab/136
+webarena/gitlab/156
+webarena/gitlab/172
+webarena/gitlab/176
+webarena/gitlab/258
+webarena/gitlab/259
+webarena/gitlab/297
+webarena/gitlab/306
+webarena/gitlab/309
+webarena/gitlab/315
+webarena/gitlab/341
+webarena/gitlab/349
+webarena/gitlab/357
+webarena/gitlab/390
+webarena/gitlab/394
+webarena/gitlab/411
+webarena/gitlab/416
+webarena/gitlab/418
+webarena/gitlab/445
+webarena/gitlab/451
+webarena/gitlab/478
+webarena/gitlab/480
+webarena/gitlab/523
+webarena/gitlab/534
+webarena/gitlab/592
+webarena/gitlab/670
+webarena/gitlab/748
+webarena/gitlab/788
