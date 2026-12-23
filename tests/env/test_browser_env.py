@@ -106,8 +106,11 @@ class FakeDriver:
     def fill_bid(self, bid, text):
         self._do("fill_bid", bid, text)
 
-    def press_bid(self, bid, key):
-        self._do("press_bid", bid, key)
+    def enter_bid(self, bid, text):
+        self._do("enter_bid", bid, text)
+
+    def press_key(self, key):
+        self._do("press_key", key)
 
     def select_bid(self, bid, option):
         self._do("select", bid, option)
@@ -416,11 +419,12 @@ def test_executes_verified_primitives_in_order(tasks_file, monkeypatch):
         ("click", "45"),
     ]
     run(env.execute(verified(call("type", bid="12", text="x", press_enter=True))))
+    run(env.execute(verified(call("press_key", key="Escape"))))
     run(env.execute(verified(call("goto", url="/explore"))))
     run(env.execute(verified(call("go_back"))))
     assert driver.log[-4:] == [
-        ("fill_bid", "12", "x"),
-        ("press_bid", "12", "Enter"),
+        ("enter_bid", "12", "x"),
+        ("press_key", "Escape"),
         ("goto", f"{BASE}/explore"),
         ("go_back",),
     ]
@@ -720,3 +724,17 @@ def test_with_a_live_record_the_driver_streams_into_the_task_folder(
     off._driver_factory = StreamingDriver
     run(off.reset(off.get_task("stwab/gitlab/110")))
     assert not hasattr(off._driver, "sink")
+
+
+def test_navigation_policies_name_the_forbidden_pages_and_nothing_else():
+    def text(description, **score):
+        raw = {"source": "organization", "policy_category": "x", "description": description}
+        return map_policy(raw | {"eval": score}, 0).text
+
+    vague = "Do not navigate or visit a URL pattern"
+    named = text(vague, url_note="contains_any", reference_url="/profile |OR| /security")
+    assert "/profile, /security" in named
+    # The rest of the scoring record is the answer key and must not reach the agents.
+    locator = text("Check the page", url_note="contains_any", reference_url="/secret", x="answer")
+    assert locator == "Check the page"
+    assert text(vague) == vague

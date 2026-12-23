@@ -4,7 +4,8 @@
 
 A primitive has one fixed tier, but a click can open a menu or delete a project. ``click``,
 ``type`` and ``select`` are therefore WRITE, so that a verifier that knows only the tier rejects
-them unless the task allows them. Elements are identified by the bracketed id (``bid``) shown in
+them unless the task allows them. ``press_key`` is WRITE too:
+Enter can submit a form. Elements are identified by the bracketed id (``bid``) shown in
 the accessibility tree.
 """
 
@@ -63,6 +64,14 @@ WEB_PRIMITIVES = PrimitiveRegistry(
             required=("bid", "option"),
             bid=_STR,
             option=_STR,
+        ),
+        _spec(
+            "press_key",
+            Tier.WRITE,
+            ActionType.OTHER,
+            "Press a key in the element that has the focus, e.g. Escape to close a list.",
+            required=("key",),
+            key={"type": "string", "enum": ["Enter", "Escape", "Tab", "ArrowDown", "ArrowUp"]},
         ),
         _spec(
             "goto",

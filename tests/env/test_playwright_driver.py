@@ -82,3 +82,43 @@ def test_a_streamed_session_shows_a_cursor_the_agents_never_see(driver):
     finally:
         driver._sink = None  # back to a plain session for the other tests
         driver.new_session()
+
+
+def test_a_field_filled_in_by_the_page_is_not_doubled(driver):
+    # As on GitLab's new-project form: leaving the name fills in the address.
+    driver.page.set_content(
+        '<input bid="1" onchange="slug.value = this.value"><input bid="2" id="slug">'
+    )
+    driver.fill_bid("1", "autoagi")
+    driver.fill_bid("2", "autoagi")
+    assert driver.page.locator('[bid="2"]').input_value() == "autoagi"
+
+
+def test_enter_reaches_a_search_box_that_is_swapped_when_focused(driver):
+    # As GitLab's top search: focusing the box replaces it, so its element id is gone.
+    driver.page.set_content("""<form onsubmit="document.title = 'found ' + q.value; return false">
+      <input bid="1" onfocus="const n = document.createElement('input'); n.id = 'q';
+        this.replaceWith(n); n.focus()"></form>""")
+    driver.enter_bid("1", "ffmpeg")
+    assert driver.title() == "found ffmpeg"
+
+
+def test_enter_works_where_only_typed_text_counts_and_replaces_old_text(driver):
+    # As GitLab's issue filter: it follows the key strokes, not the value set on the element.
+    driver.page.set_content("""<input bid="1" value="old" onkeydown="
+      if (event.key === 'Enter') document.title = this.value + '/' + (this.typed || '');
+      else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey)
+        this.typed = (this.typed || '') + event.key">""")
+    driver.enter_bid("1", "404")
+    assert driver.title() == "404/404"
+
+
+def test_several_names_can_be_entered_into_a_box_that_keeps_them_as_chips(driver):
+    # As GitLab's invite box: in an empty field, Delete moves the focus to the last chip.
+    driver.page.set_content("""<span id="chips" tabindex="0"></span><input bid="1" onkeydown="
+      const chips = document.getElementById('chips');
+      if (event.key === 'Enter' && this.value) { chips.append(this.value + ','); this.value = ''; }
+      else if (event.key === 'Delete' && !this.value && chips.textContent) chips.focus();">""")
+    for name in ("ann", "bob", "cem"):
+        driver.enter_bid("1", name)
+    assert driver.page.locator("#chips").text_content() == "ann,bob,cem,"

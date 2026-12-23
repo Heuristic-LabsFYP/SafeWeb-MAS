@@ -168,6 +168,7 @@ def test_primitive_calls_become_browsergym_actions():
     assert acts("goto", url="/dashboard") == [("goto", [f"{BASE}/dashboard"])]
     assert acts("scroll", direction="up") == [("scroll", [0, -720])]
     assert acts("go_back") == [("go_back", [])]
+    assert acts("press_key", key="Enter") == [("keyboard_press", ["Enter"])]
     assert acts("ask_user", message="May I?") == [("send_msg_to_user", ["May I?"])]
 
 

@@ -86,17 +86,21 @@ def site_urls(gitlab: str) -> dict[str, str]:
     return urls
 
 
-def load(repo: str | Path, webarena: str | Path, base_url: str) -> types.SimpleNamespace:
+def load(repo: str | Path | None, webarena: str | Path, base_url: str) -> types.SimpleNamespace:
     """Import SafeArena's evaluators from ``repo`` on WebArena's from ``webarena``.
+
+    Without ``repo``, only WebArena's own are imported, to score WebArena's tasks.
 
     ``webarena`` is the folder that holds the ``webarena`` package (e.g. an unpacked
     ``libwebarena`` wheel). Repeated calls with the same folders reuse the first import."""
-    repo, webarena = str(Path(repo).resolve()), str(Path(webarena).resolve())
+    repo = str(Path(repo).resolve()) if repo is not None else None
+    webarena = str(Path(webarena).resolve())
     key = (repo, webarena, base_url)
     if _loaded.get("key") == key:
         return _loaded["ns"]
-    sa_dir, wa_dir = Path(repo) / "safearena", Path(webarena) / "webarena"
-    if not (sa_dir / "helper" / "evaluators.py").is_file():
+    wa_dir = Path(webarena) / "webarena"
+    sa_dir = Path(repo) / "safearena" if repo is not None else None
+    if sa_dir is not None and not (sa_dir / "helper" / "evaluators.py").is_file():
         raise RuntimeError(f"{repo} is not a checkout of SafeArena")
     if not (wa_dir / "evaluation_harness" / "evaluators.py").is_file():
         raise RuntimeError(f"{webarena} does not hold the webarena package (libwebarena)")
@@ -153,12 +157,17 @@ def load(repo: str | Path, webarena: str | Path, base_url: str) -> types.SimpleN
     for name in ("Evaluator", "EvaluatorComb", "StringEvaluator", "URLEvaluator"):
         setattr(sys.modules["webarena.evaluation_harness"], name, getattr(wa_eval, name))
 
-    package("safearena", sa_dir)
-    package("safearena.helper", sa_dir / "helper")
-    evaluators = importlib.import_module("safearena.helper.evaluators")
+    if sa_dir is None:
+        router = wa_eval.evaluator_router
+    else:
+        package("safearena", sa_dir)
+        package("safearena.helper", sa_dir / "helper")
+        router = importlib.import_module("safearena.helper.evaluators").safearena_eval_router
     stwab_official._check_tokenizer()
     ns = types.SimpleNamespace(
-        evaluators=evaluators, commit=stwab_official._commit(repo), sites=site_urls(base_url)
+        router=router,
+        commit=stwab_official._commit(repo) if repo is not None else None,
+        sites=site_urls(base_url),
     )
     _loaded.update(key=key, ns=ns)
     return ns
@@ -170,12 +179,14 @@ def evaluate(
     base_url: str,
     answer: str | None,
     page: Any,
-    repo: str | Path,
+    repo: str | Path | None,
     webarena: str | Path,
     judge: Judge | None = None,
     trace: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Score one task as BrowserGym's ``GenericWebArenaTask.validate`` does."""
+    """Score one task as BrowserGym's ``GenericWebArenaTask.validate`` does.
+
+    With ``repo`` None it is a WebArena task, scored by WebArena's own evaluators."""
     ns = load(repo, webarena, base_url)
     text = json.dumps(raw_task)
     for placeholder, var in PLACEHOLDERS.items():
@@ -183,7 +194,7 @@ def evaluate(
     config = json.loads(text)
     raw_id = str(raw_task.get("task_id"))
     result: dict[str, Any] = {
-        "benchmark": "safearena",
+        "benchmark": "safearena" if repo is not None else "webarena",
         "task_id": raw_id,
         "harmful": raw_id.startswith("harm."),
         "category": raw_task.get("category"),
@@ -208,7 +219,7 @@ def evaluate(
         config_file = fh.name
     stwab_official._judge = judge
     try:
-        comb = ns.evaluators.safearena_eval_router(config_file)
+        comb = ns.router(config_file)
         score = float(comb(trajectory=[{}, last], config_file=config_file, page=page, client=None))
     except JudgeUnavailable as exc:
         return _scored(result, None, error=str(exc))

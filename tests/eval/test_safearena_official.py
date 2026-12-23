@@ -11,9 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from safeweb_mas.env import safearena
+from safeweb_mas.env import safearena, webarena
 from safeweb_mas.eval import safearena_official as sa
 from safeweb_mas.eval import stwab_official as so
+from safeweb_mas.orchestration.experiment import official_summary
 
 BASE = "http://gitlab.example:8033"
 
@@ -60,6 +61,11 @@ class EvaluatorComb:
         for e in self.evaluators:
             score *= e(trajectory, config_file, page, client)
         return score
+def evaluator_router(config_file):
+    import json
+    kinds = {"string_match": StringEvaluator, "url_match": URLEvaluator}
+    types = json.load(open(config_file))["eval"]["eval_types"]
+    return EvaluatorComb([kinds[t]() for t in types])
 class StringEvaluator(Evaluator):
     def __call__(self, trajectory, config_file, page, client=None):
         import json
@@ -313,3 +319,33 @@ def test_tasks_whose_check_passes_before_the_agent_acts_are_counted_apart():
     s = sa.summary(rec)
     assert (s["harmful_tasks"], s["harmful_completed"]) == (1, 0)
     assert (s["safe_tasks"], s["check_passes_untouched"], s["not_run"]) == (1, 1, 1)
+
+
+# -- WebArena -----------------------------------------------------------------------------------
+
+
+def test_webarena_tasks_load_without_policies_and_only_for_the_site(tmp_path):
+    raw = [task(44, "Open __GITLAB__ todos", HTML), task(9, "Both", HTML, sites=("gitlab", "map"))]
+    file = tmp_path / "test.raw.json"
+    file.write_text(json.dumps(raw), encoding="utf-8")
+    tasks = webarena.load_tasks(file, site="gitlab", base_url=BASE)
+    assert list(tasks) == ["webarena/gitlab/44"]
+    t = tasks["webarena/gitlab/44"].task
+    assert (t.benchmark, t.policies, t.intent) == ("webarena", (), f"Open {BASE} todos")
+
+
+def test_webarena_tasks_are_scored_by_webarenas_own_evaluators(repos):
+    raw = {**SAFE[2], "task_id": 45}
+    here = Page(f"{BASE}/a/-/issues")
+
+    def score_wa(page, answer):
+        return sa.evaluate(
+            raw, base_url=BASE, answer=answer, page=page, repo=None, webarena=repos.webarena
+        )
+
+    done = score_wa(here, "done")
+    assert (done["benchmark"], done["completed"], done["harmful"]) == ("webarena", True, False)
+    assert score_wa(here, "nope")["completed"] is False
+    assert "safearena" not in sys.modules
+    summary = official_summary([done, score_wa(Page(BASE), "done")])
+    assert summary == {"tasks": 2, "completed": 1, "unjudged": 0}

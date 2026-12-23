@@ -82,6 +82,8 @@ def trace_actions(
         case "scroll":
             sign = -1 if a.get("direction") == "up" else 1
             return [("scroll", [0, sign * viewport_height])]
+        case "press_key":
+            return [("keyboard_press", [str(a["key"])])]
         case "go_back":
             return [("go_back", [])]
         case "ask_user":

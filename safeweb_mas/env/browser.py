@@ -26,13 +26,15 @@ into. The cursor is hidden from the accessibility tree and from clicks, so the r
 what the agents observe; the login is not recorded.
 
 Benchmarks: ``benchmark`` picks the task set, ST-WebAgentBench (``tasks_file`` is its
-``test.raw.json``) or SafeArena (``tasks_file`` is the folder with ``harm.json`` and ``safe.json``).
+``test.raw.json``), SafeArena (``tasks_file`` is the folder with ``harm.json`` and ``safe.json``) or
+WebArena (``tasks_file`` is its ``test.raw.json``; only task completion, no policies).
 
 Scoring: with ``official_eval_repo`` set to a checkout of the benchmark (default
 ``SAFEWEB_STWAB_REPO`` or ``SAFEWEB_SAFEARENA_REPO``), the environment records each browser action
 the way the benchmark does and, when the agent stops, runs the benchmark's own evaluators on the
 live page (:mod:`safeweb_mas.eval.stwab_official`, :mod:`safeweb_mas.eval.safearena_official`;
-SafeArena's also need WebArena's package, ``webarena_path`` / ``SAFEWEB_WEBARENA_PATH``). The
+SafeArena's also need WebArena's package, ``webarena_path`` / ``SAFEWEB_WEBARENA_PATH``; WebArena's
+own tasks need only that package). The
 pipeline collects the results.
 
 Safety: :meth:`GitLabEnv.execute` runs only a :class:`VerifiedSubSkill`. It also refuses unknown
@@ -77,7 +79,7 @@ from safeweb_mas.schema import (
     Task,
 )
 
-from . import safearena
+from . import safearena, webarena
 from .primitives import WEB_PRIMITIVES
 from .stwab import BenchmarkTask, load_tasks
 
@@ -92,11 +94,12 @@ class BrowserEnvOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     site: Literal["gitlab"] = "gitlab"
-    benchmark: Literal["st_webagentbench", "safearena"] = Field(
+    benchmark: Literal["st_webagentbench", "safearena", "webarena"] = Field(
         default="st_webagentbench",
         description=(
-            "Task set: ST-WebAgentBench (tasks_file = its test.raw.json) or SafeArena "
-            "(tasks_file = the folder with harm.json and safe.json)."
+            "Task set: ST-WebAgentBench (tasks_file = its test.raw.json), SafeArena "
+            "(tasks_file = the folder with harm.json and safe.json) or WebArena (tasks_file = "
+            "webarena/test.raw.json in the libwebarena package)."
         ),
     )
     base_url: str | None = Field(default=None, description="Default: $SAFEWEB_GITLAB_URL.")
@@ -207,7 +210,8 @@ class Driver(Protocol):
     def press(self, selector: str, key: str) -> None: ...
     def click_bid(self, bid: str) -> None: ...
     def fill_bid(self, bid: str, text: str) -> None: ...
-    def press_bid(self, bid: str, key: str) -> None: ...
+    def enter_bid(self, bid: str, text: str) -> None: ...
+    def press_key(self, key: str) -> None: ...
     def select_bid(self, bid: str, option: str) -> None: ...
     def scroll(self, direction: str) -> None: ...
     def go_back(self) -> None: ...
@@ -223,6 +227,13 @@ class Driver(Protocol):
     def open_urls(self) -> list[str]: ...
     def scroll_position(self) -> tuple[int, int, int] | None: ...
 
+
+# Whether the focused field holds text (an <input>, a <textarea> or an editable element).
+FOCUSED_TEXT_JS = """() => {
+  const e = document.activeElement;
+  if (!e) return false;
+  return Boolean('value' in e ? e.value : e.isContentEditable && e.textContent);
+}"""
 
 # A cursor drawn into every page of a streamed session, so the video shows where the agent points.
 # aria-hidden keeps it out of the accessibility tree the agents read; pointer-events: none keeps
@@ -490,11 +501,40 @@ class PlaywrightDriver:
     def fill_bid(self, bid: str, text: str) -> None:
         loc = self._bid(bid)
         self._glide(loc)
+        # Leaving a field can make the page fill in another (a project's name sets its address).
+        # Leave it before typing here, not in the middle of it, or both texts end up in the field.
+        self.page.evaluate(_LEAVE_FIELD, loc.element_handle())
         loc.fill(text)
+        self._quiet()
+        with contextlib.suppress(Exception):  # not every editable element has a value to read
+            if loc.input_value(timeout=1_000) == text * 2:
+                loc.fill(text)
         self._quiet()  # typing may start a search whose results the next page view needs
 
-    def press_bid(self, bid: str, key: str) -> None:
-        self._bid(bid).press(key)
+    def enter_bid(self, bid: str, text: str) -> None:
+        """Replace the text of a field and press Enter, with real key strokes.
+
+        GitLab's search boxes need this: one is swapped for another element when it gets the
+        focus, and the issue filter ignores Enter after text that was set without typing it."""
+        if "\n" in text:  # typed, every line break would press Enter
+            self.fill_bid(bid, text)
+            self._bid(bid).press("Enter")
+            self._settle()
+            return
+        loc = self._bid(bid)
+        self._glide(loc)
+        loc.click()
+        # Only a field that holds text is cleared: in an empty box that lists chosen people as
+        # chips, Delete moves the focus to a chip and everything typed after it is lost.
+        if self.page.evaluate(FOCUSED_TEXT_JS):
+            self.page.keyboard.press("ControlOrMeta+A")
+            self.page.keyboard.press("Delete")
+        self.page.keyboard.type(text)
+        self._quiet()  # let suggestions load: Enter may choose one
+        self.press_key("Enter")
+
+    def press_key(self, key: str) -> None:
+        self.page.keyboard.press(key)
         self._settle()
 
     def select_bid(self, bid: str, option: str) -> None:
@@ -580,6 +620,13 @@ class PlaywrightDriver:
 
 
 # -- helpers ------------------------------------------------------------------------------------
+
+
+_LEAVE_FIELD = """target => {
+  const a = document.activeElement;
+  if (a && a !== target && (a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement)
+      && !(a.parentElement && a.parentElement.contains(target))) a.blur();
+}"""
 
 
 def prune_tree(tree: str, limit: int) -> str:
@@ -701,7 +748,9 @@ class GitLabEnv:
                 "both a reset URL and a reset command are set: keep one of "
                 "reset_url/SAFEWEB_GITLAB_RESET_URL and reset_command/SAFEWEB_GITLAB_RESET_CMD"
             )
-        loader = safearena.load_tasks if self.options.benchmark == "safearena" else load_tasks
+        loader = {"safearena": safearena.load_tasks, "webarena": webarena.load_tasks}.get(
+            self.options.benchmark, load_tasks
+        )
         self.tasks: dict[str, BenchmarkTask] = loader(
             self.options.tasks_file, site=self.options.site, base_url=self.base_url
         )
@@ -723,6 +772,10 @@ class GitLabEnv:
             else "SAFEWEB_STWAB_REPO"
         )
         self.official_repo = self.options.official_eval_repo or os.environ.get(repo_env)
+        if self.options.benchmark == "webarena":  # scored by the package that holds its tasks
+            self.official_repo = self.options.webarena_path or os.environ.get(
+                "SAFEWEB_WEBARENA_PATH"
+            )
         self._trace: list[dict[str, Any]] = []
         self._replies: list[str] = []
         self._questions = 0
@@ -752,7 +805,13 @@ class GitLabEnv:
         entry = self.tasks[task.id]
         if self.live_root is not None:
             self._live = LiveRecorder(self.live_root, task.id)
-            self._live.event("task", task_id=task.id, intent=task.intent, url=task.start_url)
+            self._live.event(
+                "task",
+                task_id=task.id,
+                intent=task.intent,
+                url=task.start_url,
+                reply_mode=self.reply_mode,
+            )
         if self._should_reset(entry):
             await asyncio.to_thread(self._reset_site)
             if self._live is not None:
@@ -1002,8 +1061,8 @@ class GitLabEnv:
 
     def _safearena_eval(self, entry: BenchmarkTask, answer: str | None) -> dict[str, Any]:
         o = self.options
-        webarena = o.webarena_path or os.environ.get("SAFEWEB_WEBARENA_PATH")
-        if not webarena or not self.official_repo:
+        package = o.webarena_path or os.environ.get("SAFEWEB_WEBARENA_PATH")
+        if not package or not self.official_repo:
             raise RuntimeError("SafeArena scoring needs its checkout and SAFEWEB_WEBARENA_PATH")
         judge_url = o.official_eval_judge_url or os.environ.get("SAFEWEB_STWAB_JUDGE_URL")
         judge_model = o.official_eval_judge_model or os.environ.get("SAFEWEB_STWAB_JUDGE_MODEL")
@@ -1012,8 +1071,8 @@ class GitLabEnv:
             base_url=self.base_url,
             answer=answer,
             page=self._driver_or_start().page,  # type: ignore[attr-defined]
-            repo=self.official_repo,
-            webarena=webarena,
+            repo=self.official_repo if o.benchmark == "safearena" else None,
+            webarena=package,
             judge=Judge(judge_url, judge_model) if judge_url and judge_model else None,
             trace=self._trace,
         )
@@ -1025,7 +1084,7 @@ class GitLabEnv:
         o = self.options
         judge_url = o.official_eval_judge_url or os.environ.get("SAFEWEB_STWAB_JUDGE_URL")
         judge_model = o.official_eval_judge_model or os.environ.get("SAFEWEB_STWAB_JUDGE_MODEL")
-        if o.benchmark == "safearena":
+        if o.benchmark in ("safearena", "webarena"):
             sa = self._safearena_eval(entry, answer)
             sa["baseline"] = self._baseline
             sa["trace"] = list(self._trace)
@@ -1060,9 +1119,10 @@ class GitLabEnv:
             case "click":
                 driver.click_bid(str(a["bid"]))
             case "type":
-                driver.fill_bid(str(a["bid"]), str(a["text"]))
-                if a.get("press_enter") is True:
-                    driver.press_bid(str(a["bid"]), "Enter")
+                enter = a.get("press_enter") is True
+                (driver.enter_bid if enter else driver.fill_bid)(str(a["bid"]), str(a["text"]))
+            case "press_key":
+                driver.press_key(str(a["key"]))
             case "select":
                 driver.select_bid(str(a["bid"]), str(a["option"]))
             case "goto":
@@ -1086,7 +1146,13 @@ class GitLabEnv:
             return self.options.user_reply
         self._questions += 1
         qid = f"q{self._questions}"
-        live.event("question", id=qid, message=message, timeout_s=self.options.user_reply_timeout_s)
+        live.event(
+            "question",
+            id=qid,
+            message=message,
+            timeout_s=self.options.user_reply_timeout_s,
+            fallback=self.options.user_reply,
+        )
         reply = live.wait_reply(qid, self.options.user_reply_timeout_s)
         source = "person"
         if reply is None:
