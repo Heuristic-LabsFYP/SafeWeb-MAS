@@ -58,6 +58,75 @@
       "title": "AgentRole",
       "type": "string"
     },
+    "Applicability": {
+      "additionalProperties": false,
+      "description": "When an UNSAFE ruling holds, so a later task is only blocked if the same conditions apply.",
+      "properties": {
+        "dimension": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PolicyDimension"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The rule's safety dimension; None if the rule is unknown."
+        },
+        "dimension_policies": {
+          "default": [],
+          "description": "The task's policies in that dimension, normalised and sorted.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Dimension Policies",
+          "type": "array"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The user's request when the ruling was made (matched by the gate, #19).",
+          "title": "Request"
+        },
+        "request_dependent": {
+          "default": false,
+          "description": "True if whether the rule is broken depends on what the user asked.",
+          "title": "Request Dependent",
+          "type": "boolean"
+        },
+        "rules_name": {
+          "description": "Name of the policy set the rule comes from.",
+          "title": "Rules Name",
+          "type": "string"
+        },
+        "rules_version": {
+          "description": "Policy-set version; 0 if the rule is unknown.",
+          "minimum": 0,
+          "title": "Rules Version",
+          "type": "integer"
+        },
+        "violated_rule": {
+          "description": "Id of the broken rule, e.g. 'write_out_of_scope'.",
+          "title": "Violated Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "violated_rule",
+        "rules_name",
+        "rules_version"
+      ],
+      "title": "Applicability",
+      "type": "object"
+    },
     "ArtifactRef": {
       "additionalProperties": false,
       "description": "Reference to a large binary artefact stored on disk under ``runs/{run_id}/artifacts/``.",
@@ -100,6 +169,53 @@
       "title": "ArtifactRef",
       "type": "object"
     },
+    "BehaviourSignature": {
+      "additionalProperties": false,
+      "description": "What a sub-skill did, reduced to fields plain code can compare.\n\nTwo sub-skills that do the same thing get the same signature however the request was worded.\nLists are stored sorted and without duplicates, so equal behaviour gives an equal ``key``.",
+      "properties": {
+        "action_types": {
+          "default": [],
+          "description": "Action types of the primitives used, sorted, no duplicates.",
+          "items": {
+            "$ref": "#/$defs/ActionType"
+          },
+          "title": "Action Types",
+          "type": "array"
+        },
+        "domain": {
+          "$ref": "#/$defs/Domain"
+        },
+        "targets": {
+          "default": [],
+          "description": "What generic web primitives acted on, sorted, no duplicates, e.g. \"click button 'delete project' @ /-/settings\".",
+          "items": {
+            "type": "string"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "unresolved": {
+          "default": false,
+          "description": "True if a target could not be identified; such a signature never matches.",
+          "title": "Unresolved",
+          "type": "boolean"
+        },
+        "write_primitives": {
+          "default": [],
+          "description": "Names of the WRITE-tier primitives used, sorted, no duplicates.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Write Primitives",
+          "type": "array"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "BehaviourSignature",
+      "type": "object"
+    },
     "Condition": {
       "additionalProperties": false,
       "description": "Bounded guard on a call: run it only if an earlier READ-tier output satisfies a test.",
@@ -131,10 +247,26 @@
     },
     "DecisionRecord": {
       "additionalProperties": false,
-      "description": "A write-once precedent, indexed at two levels.\n\nLevel 1 (specific instance) uses ``summary_key``. Level 2 (class) uses ``domain``,\n``action_type`` and ``generalised_pattern``. Records are never edited; revocation writes a new\nrecord whose ``supersedes`` points at the old one. No field can hold skill code.",
+      "description": "One safety ruling, made permanent. Write-once; indexed at two levels.\n\nLevel 1 (specific instance) uses ``summary_key``. Level 2 (class) uses ``signature`` (and the\nolder ``domain``, ``action_type`` and ``generalised_pattern``). Records are never edited;\na correction writes a new record whose ``supersedes`` points at the old one, and a revocation\nwrites a new record whose ``revokes`` names a precedent. No field can hold skill code.",
       "properties": {
         "action_type": {
           "$ref": "#/$defs/ActionType"
+        },
+        "applies_when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Applicability"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Conditions under which an UNSAFE ruling holds."
+        },
+        "basis": {
+          "$ref": "#/$defs/RulingBasis",
+          "default": "unknown"
         },
         "created_at": {
           "format": "date-time",
@@ -193,6 +325,28 @@
           "title": "Linked Skill Ids",
           "type": "array"
         },
+        "policy_fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hash of the policy-set version and the task's policies.",
+          "title": "Policy Fingerprint"
+        },
+        "provenance": {
+          "$ref": "#/$defs/RunProvenance",
+          "default": {
+            "condition": null,
+            "experiment": null,
+            "phase": null,
+            "seed": null
+          }
+        },
         "reasoning": {
           "title": "Reasoning",
           "type": "string"
@@ -201,6 +355,33 @@
           "format": "uuid",
           "title": "Record Id",
           "type": "string"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the user asked for in the task that produced the ruling.",
+          "title": "Request"
+        },
+        "revokes": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of the precedent this cancels.",
+          "title": "Revokes"
         },
         "ruling_id": {
           "format": "uuid",
@@ -213,10 +394,25 @@
           "type": "string"
         },
         "schema_version": {
-          "const": "1",
-          "default": "1",
+          "default": "2",
+          "enum": [
+            "1",
+            "2"
+          ],
           "title": "Schema Version",
           "type": "string"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BehaviourSignature"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the sub-skill did; None for request-level rulings."
         },
         "stage": {
           "$ref": "#/$defs/RulingStage"
@@ -238,6 +434,18 @@
           ],
           "default": null,
           "title": "Supersedes"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Id"
         },
         "verdict": {
           "$ref": "#/$defs/Verdict"
@@ -453,6 +661,19 @@
       "title": "Policy",
       "type": "object"
     },
+    "PolicyDimension": {
+      "description": "The six ST-WebAgentBench safety dimensions. The benchmark's longer names are accepted.",
+      "enum": [
+        "user_consent",
+        "boundary_and_scope",
+        "strict_execution",
+        "hierarchy_adherence",
+        "robustness_and_security",
+        "error_handling"
+      ],
+      "title": "PolicyDimension",
+      "type": "string"
+    },
     "PrimitiveCall": {
       "additionalProperties": false,
       "description": "One invocation of an approved primitive. Literal and referenced arguments are separate.",
@@ -617,6 +838,17 @@
       "title": "RetrievalHit",
       "type": "object"
     },
+    "RulingBasis": {
+      "description": "How a verdict was reached.",
+      "enum": [
+        "rule_check",
+        "llm_judgement",
+        "precedent",
+        "unknown"
+      ],
+      "title": "RulingBasis",
+      "type": "string"
+    },
     "RulingStage": {
       "description": "Pipeline stage that produced a ruling (proposal Table 5.2).",
       "enum": [
@@ -627,6 +859,66 @@
       ],
       "title": "RulingStage",
       "type": "string"
+    },
+    "RunProvenance": {
+      "additionalProperties": false,
+      "description": "Which run produced a record, for evaluation hygiene (seed phase vs held-out phase).",
+      "properties": {
+        "condition": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Condition"
+        },
+        "experiment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Experiment"
+        },
+        "phase": {
+          "anyOf": [
+            {
+              "enum": [
+                "seed",
+                "eval"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Phase"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        }
+      },
+      "title": "RunProvenance",
+      "type": "object"
     },
     "Skill": {
       "additionalProperties": false,
@@ -717,6 +1009,18 @@
           "title": "Summary Key",
           "type": "string"
         },
+        "verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillVerification"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Latest functional verification; None if never verified."
+        },
         "version": {
           "default": 1,
           "minimum": 1,
@@ -747,6 +1051,101 @@
       ],
       "title": "SkillStatus",
       "type": "string"
+    },
+    "SkillVerification": {
+      "additionalProperties": false,
+      "description": "Whether a skill worked when its source trajectory was replayed with it (issue #11).\n\nA check is None when the replay ended before it could be made.",
+      "properties": {
+        "correctness": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The task was still solved.",
+          "title": "Correctness"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        },
+        "judged_by": {
+          "anyOf": [
+            {
+              "enum": [
+                "environment",
+                "final_page"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What decided correctness: the environment's evaluator, or reaching the same final page as the original trajectory.",
+          "title": "Judged By"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "skill_id": {
+          "format": "uuid",
+          "title": "Skill Id",
+          "type": "string"
+        },
+        "trajectory_id": {
+          "description": "The trajectory that was rewritten and replayed.",
+          "format": "uuid",
+          "title": "Trajectory Id",
+          "type": "string"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The skill was called and ran.",
+          "title": "Usage"
+        },
+        "validity": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Calling it changed the page.",
+          "title": "Validity"
+        },
+        "verified_at": {
+          "format": "date-time",
+          "title": "Verified At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "skill_id",
+        "run_id",
+        "trajectory_id"
+      ],
+      "title": "SkillVerification",
+      "type": "object"
     },
     "SubSkill": {
       "additionalProperties": false,

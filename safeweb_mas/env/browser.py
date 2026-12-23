@@ -1018,6 +1018,10 @@ class GitLabEnv:
     def _perform(self, calls: list[PrimitiveCall]) -> None:
         driver = self._driver_or_start()
         for call in calls:
+            # A link can lead off the site; only leaving that page again is allowed there.
+            url = driver.url()
+            if call.args.get("bid") is not None and site_of(url) != site_of(self.base_url):
+                raise ExecutionRefused(f"{call.primitive}: {url} is outside {self.base_url}")
             bid = call.args.get("bid")
             # Read before acting: a click may remove the element.
             text = driver.element_text(str(bid)) if self.official_repo and bid is not None else ""

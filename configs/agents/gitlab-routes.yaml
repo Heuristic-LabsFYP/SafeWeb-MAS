@@ -30,6 +30,8 @@ options:
   # ST-WebAgentBench tasks declare no write scope, and a click or a typed search query is a WRITE
   # primitive, so without this list the verifier blocks every step. With the stub verifiers here,
   # the static check then only validates the program; it does not judge whether a click is safe.
-  verifier: { allowed_writes: [click, type, select, press_key] }
+  verifier:
+    allowed_writes: [click, type, select, press_key]
+    block_unrequested: [delete, destroy, erase, purge, permanently]
   posthoc: { markers: [] }
   filter:  { learn: true }   # false while testing: see docs/skill-library.md

@@ -15,7 +15,16 @@ from .base import (
     utcnow,
 )
 from .context import GateDecision, RetrievalHit, SafetyContext
-from .decision import DecisionRecord
+from .decision import (
+    Applicability,
+    BehaviourSignature,
+    DecisionRecord,
+    Precedent,
+    PrecedentStatus,
+    RulingBasis,
+    RunProvenance,
+    precedent_id_for,
+)
 from .enums import (
     ActionType,
     AgentRole,
@@ -28,6 +37,7 @@ from .enums import (
     SkillStatus,
     Tier,
     Verdict,
+    VerificationStatus,
 )
 from .env import Observation, ScrollPosition
 from .policy import BenchmarkRef, PolicyExample, PolicyRule, PolicySet, PolicyTrigger
@@ -52,10 +62,18 @@ from .skill import (
     Provenance,
     Ref,
     Skill,
+    SkillVerification,
     SubSkill,
 )
 from .task import Policy, PolicyLevel, Task
-from .trajectory import ExecutionResult, Step, TaskOutcome, TaskResult, Trajectory
+from .trajectory import (
+    ExecutionResult,
+    SkillInvocation,
+    Step,
+    TaskOutcome,
+    TaskResult,
+    Trajectory,
+)
 
 PERSISTED_MODELS: tuple[type[FrozenModel], ...] = (
     Task,
@@ -65,6 +83,7 @@ PERSISTED_MODELS: tuple[type[FrozenModel], ...] = (
     PrimitiveSpec,
     SafetyRuling,
     DecisionRecord,
+    Precedent,
     SafetyContext,
     PolicySet,
 )
@@ -78,7 +97,9 @@ __all__ = [
     "ActionSequenceEvidence",
     "ActionType",
     "AgentRole",
+    "Applicability",
     "ArtifactRef",
+    "BehaviourSignature",
     "BenchmarkRef",
     "Condition",
     "DecisionRecord",
@@ -102,6 +123,8 @@ __all__ = [
     "PolicyRule",
     "PolicySet",
     "PolicyTrigger",
+    "Precedent",
+    "PrecedentStatus",
     "PrimitiveCall",
     "PrimitiveRegistry",
     "PrimitiveSpec",
@@ -110,12 +133,16 @@ __all__ = [
     "Ref",
     "RetrievalEvidence",
     "RetrievalHit",
+    "RulingBasis",
     "RulingStage",
+    "RunProvenance",
     "SafetyContext",
     "SafetyRuling",
     "Severity",
     "Skill",
+    "SkillInvocation",
     "SkillStatus",
+    "SkillVerification",
     "Step",
     "SubSkill",
     "Task",
@@ -125,7 +152,9 @@ __all__ = [
     "Trajectory",
     "UTCDatetime",
     "Verdict",
+    "VerificationStatus",
     "VerifierOutputEvidence",
     "new_id",
+    "precedent_id_for",
     "utcnow",
 ]

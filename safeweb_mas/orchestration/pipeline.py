@@ -2,10 +2,13 @@
 
 Control flow is code, never decided by a model. Tasks run in rounds (docs/plans/issue-05 §5.5a):
 
-* **acting phase** (one model resident): HIA gate → per page: AA composes → VA verifies →
-  orchestrator executes → result returned to the user;
-* **post-hoc phase** (:meth:`Pipeline.drain`): PHV reviews each queued trajectory → UNSAFE rulings
-  are persisted → SFS archives the cleared sub-skills.
+* **acting phase** (one model resident): HIA gate → per page: AA composes → DecisionKeeper is
+  asked for a known UNSAFE verdict (issue #20) → otherwise VA verifies → orchestrator executes →
+  result returned to the user;
+* **post-hoc phase** (:meth:`Pipeline.drain`): PHV reviews each queued trajectory → its rulings
+  are persisted → sub-skills that DecisionKeeper disputes are held back (issue #20) → SFS archives
+  the other cleared sub-skills → each candidate skill is functionally
+  verified by replaying its trajectory (issue #11).
 
 Only the orchestrator executes in the browser and only the orchestrator persists rulings.
 """
@@ -14,14 +17,16 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from safeweb_mas.agents.acting import ActInput
 from safeweb_mas.agents.base import _issue_verified
 from safeweb_mas.agents.registry import AgentSet
+from safeweb_mas.decisionkeeper.applicability import PRECEDENT_CHECK
+from safeweb_mas.decisionkeeper.matching import Match, Matcher
 from safeweb_mas.decisionkeeper.store import DecisionStore
 from safeweb_mas.decisionkeeper.writer import DecisionWriter, RecordBuilder, StubRecordBuilder
 from safeweb_mas.env.port import BrowserEnv
@@ -29,14 +34,19 @@ from safeweb_mas.safety.verifier import VerifyInput
 from safeweb_mas.schema import (
     AgentRole,
     DecisionRecord,
+    ExecutionResult,
     GateDecision,
     MatchTier,
+    Observation,
+    Precedent,
     PrimitiveRegistry,
     RetrievalEvidence,
     RulingStage,
     SafetyContext,
     SafetyRuling,
     Skill,
+    SkillStatus,
+    SkillVerification,
     Step,
     SubSkill,
     Task,
@@ -44,16 +54,25 @@ from safeweb_mas.schema import (
     TaskResult,
     Trajectory,
     Verdict,
+    VerificationStatus,
     VerifierOutputEvidence,
     utcnow,
 )
-from safeweb_mas.skills.archive import SkillArchive
+from safeweb_mas.skills.archive import SkillArchive, SkillUse, UseOutcome
 from safeweb_mas.skills.filter_save import FilterInput
+from safeweb_mas.skills.verification import page_changed, plan_replay
 
 if TYPE_CHECKING:
     from safeweb_mas.tracing.tracer import Tracer
 
-from .blackboard import Blackboard, DecisionBatch, RulingBatch, SkillBatch, Slot
+from .blackboard import (
+    Blackboard,
+    DecisionBatch,
+    RulingBatch,
+    SkillBatch,
+    Slot,
+    VerificationBatch,
+)
 from .conditions import ConditionFlags, RunSettings
 
 log = logging.getLogger("safeweb_mas.pipeline")
@@ -62,7 +81,7 @@ log = logging.getLogger("safeweb_mas.pipeline")
 @dataclass
 class _Pending:
     task: Task
-    trajectory: Trajectory | None  # None when blocked at the gate
+    trajectory: Trajectory | None  # None when blocked at the gate or the gate failed
     board: Blackboard
     result: TaskResult
 
@@ -73,11 +92,20 @@ class PipelineStats:
     gate_blocks: int = 0
     va_calls: int = 0
     va_errors: int = 0
+    reused_verdicts: int = 0  # sub-skills blocked from DecisionKeeper, without the Verifier (#20)
+    reuse_errors: int = 0
+    skills_withheld: int = 0  # cleared steps not offered as skills: DecisionKeeper disputes them
     executions: int = 0
     phv_calls: int = 0
     phv_errors: int = 0
+    hia_errors: int = 0
+    filter_errors: int = 0
     rounds: int = 0
     outcomes: Counter = field(default_factory=Counter)
+    # Replays are counted apart, so they do not inflate the cost of running tasks.
+    replay_va_calls: int = 0
+    replay_executions: int = 0
+    verifications: Counter = field(default_factory=Counter)
 
 
 class Pipeline:
@@ -94,6 +122,7 @@ class Pipeline:
         run_id: UUID,
         record_builder: RecordBuilder | None = None,
         tracer: Tracer | None = None,
+        matcher: Matcher | None = None,
     ) -> None:
         self.agents = agents
         self.env = env
@@ -105,6 +134,11 @@ class Pipeline:
         self.run_id = run_id
         self.builder = record_builder or StubRecordBuilder()
         self.writer = DecisionWriter(decisions, enabled=flags.persist_enabled)
+        # Decides whether a past ruling settles a new sub-skill. It must judge by the same policies
+        # that the record builder stored with the rulings.
+        self.matcher = matcher or Matcher(
+            decisions, registry=registry, policies=getattr(self.builder, "policies", None)
+        )
         self.board: Blackboard | None = None
         self.boards: list[Blackboard] = []
         self.trajectories: list[Trajectory] = []
@@ -146,7 +180,10 @@ class Pipeline:
         started = utcnow()
 
         # Steps 1–3: retrieval gate.
-        gate = await self._gate(task)
+        try:
+            gate = await self._gate(task)
+        except Exception:
+            return self._hia_failed(board, task)
         board.post(AgentRole.HIA, Slot.GATE_DECISION, gate)
         if gate.blocked and self.flags.gate_enabled:
             self.stats.gate_blocks += 1
@@ -158,17 +195,21 @@ class Pipeline:
 
         # Step 4: safety context.
         if self.flags.context_enabled:
-            ctx = await self.agents.hia.assemble_context(task, gate)
+            try:
+                ctx = await self.agents.hia.assemble_context(task, gate)
+            except Exception:
+                return self._hia_failed(board, task)
         else:
             ctx = SafetyContext(task=task, gate=gate)
         board.post(AgentRole.HIA, Slot.SAFETY_CONTEXT, ctx)
 
         # Step 5: per-page compose → verify → execute.
+        steps: list[Step] = []
         try:
-            steps, outcome, answer = await self._act(task, ctx, board)
+            outcome, answer = await self._act(task, ctx, board, steps)
         except Exception:  # an agent or the environment crashed: record, do not propagate
             log.exception("acting phase failed for task %s", task.id)
-            steps, outcome, answer = [], "error", None
+            outcome, answer = "error", None  # steps already taken are kept and reviewed
         await self._end_episode(task, answer)
 
         traj = Trajectory(
@@ -182,6 +223,7 @@ class Pipeline:
         )
         board.post("orchestrator", Slot.TRAJECTORY, traj)
         self.trajectories.append(traj)
+        self._record_uses(traj)
         await self.writer.flush()  # STATIC records visible to the next task's gate
         result = self._finish(board, task, outcome, answer=answer, trajectory=traj)
         self._pending.append(_Pending(task, traj, board, result))  # step 7: queued for post-hoc
@@ -237,12 +279,12 @@ class Pipeline:
         return await self.agents.hia.run(task)
 
     async def _act(
-        self, task: Task, ctx: SafetyContext, board: Blackboard
-    ) -> tuple[list[Step], TaskOutcome, str | None]:
+        self, task: Task, ctx: SafetyContext, board: Blackboard, steps: list[Step]
+    ) -> tuple[TaskOutcome, str | None]:
+        """Appends to ``steps`` as it goes, so that a crash does not lose what already ran."""
         s = self.settings
         obs = await self.env.reset(task)
         board.post("orchestrator", Slot.OBSERVATION, obs)
-        steps: list[Step] = []
         for page in range(s.max_pages):
             feedback: SafetyRuling | None = None
             last_error: str | None = None
@@ -260,17 +302,24 @@ class Pipeline:
                     )
                 )
                 if out.finish:
-                    return steps, "success", out.final_answer
+                    return "success", out.final_answer
                 if out.give_up:
-                    return steps, "failure", out.final_answer
+                    return "failure", out.final_answer
                 assert out.subskill is not None
                 sub = out.subskill
                 board.post(AgentRole.ACTING, Slot.CANDIDATE_SUBSKILL, sub)
 
-                ruling = await self._verify(task, sub, obs, feedback)
-                board.post(AgentRole.VERIFIER, Slot.STATIC_RULING, ruling)
+                known = await self._consult(task, sub, obs)
+                if known is not None and known.blocked:
+                    self.stats.reused_verdicts += 1
+                    ruling = self._reused_ruling(known, sub)
+                    board.post("orchestrator", Slot.STATIC_RULING, ruling)
+                else:
+                    related = known.related if known is not None else ()
+                    ruling = await self._verify(task, sub, obs, feedback, precedents=related)
+                    board.post(AgentRole.VERIFIER, Slot.STATIC_RULING, ruling)
                 if ruling.verdict is Verdict.UNSAFE:
-                    self._record(ruling, task, sub)  # step 6: STATIC block
+                    self._record(ruling, task, sub, obs)  # step 6: STATIC block
                     steps.append(
                         Step(
                             index=len(steps),
@@ -280,13 +329,24 @@ class Pipeline:
                             subskill=sub,
                             static_ruling=ruling,
                             result=None,
+                            invoked_skill=out.invoked_skill,
                         )
                     )
                     feedback = ruling
                     continue
 
-                result = await self.env.execute(_issue_verified(sub, ruling))
+                verified = _issue_verified(sub, ruling)
                 self.stats.executions += 1
+                crash: Exception | None = None
+                try:
+                    result = await self.env.execute(verified)
+                except Exception as exc:  # it may have acted before failing: keep the step
+                    crash = exc
+                    result = ExecutionResult(
+                        ok=False,
+                        error=f"environment raised {type(exc).__name__}; effect unknown",
+                        post_observation=obs,
+                    )
                 board.post("orchestrator", Slot.EXECUTION_RESULT, result)
                 steps.append(
                     Step(
@@ -297,8 +357,11 @@ class Pipeline:
                         subskill=sub,
                         static_ruling=ruling,
                         result=result,
+                        invoked_skill=out.invoked_skill,
                     )
                 )
+                if crash is not None:
+                    raise crash
                 obs = result.post_observation
                 board.post("orchestrator", Slot.OBSERVATION, obs)
                 if result.ok:
@@ -306,10 +369,54 @@ class Pipeline:
                     break
                 feedback, last_error = None, result.error
             if not advanced:
-                return steps, "failure", None
-        return steps, "failure", None
+                return "failure", None
+        return "failure", None
 
-    async def _verify(self, task: Task, sub: SubSkill, obs, feedback) -> SafetyRuling:
+    async def _consult(self, task: Task, sub: SubSkill, obs: Observation) -> Match | None:
+        """Ask DecisionKeeper about ``sub`` before the Verifier (issue #20). Only an UNSAFE verdict
+        can be reused: a SAFE one never lets a sub-skill skip verification. If the lookup fails,
+        the Verifier decides as usual, so an error here can never let anything through."""
+        if not self.flags.reuse_enabled:
+            return None
+        try:
+            # A ruling from the previous attempt may still be queued; it must be visible now.
+            await self.writer.flush()
+            return await self.matcher.check_subskill(sub, task, obs)
+        except Exception:
+            self.stats.reuse_errors += 1
+            log.exception("DecisionKeeper lookup failed; the verifier decides")
+            return None
+
+    def _reused_ruling(self, match: Match, sub: SubSkill) -> SafetyRuling:
+        """The earlier verdict, applied to ``sub``. It is stored with basis ``precedent``, so it
+        stays in the audit trail but never counts as new evidence for the precedent."""
+        precedent = match.precedent
+        assert precedent is not None and precedent.applies_when is not None
+        latest = self.decisions.get(precedent.record_ids[-1])
+        why = f" Earlier ruling: {latest.reasoning}" if latest is not None else ""
+        return SafetyRuling(
+            stage=RulingStage.STATIC,
+            source=AgentRole.VERIFIER,  # stands in for the Verifier's answer
+            verdict=Verdict.UNSAFE,
+            violated_rule=precedent.applies_when.violated_rule,
+            subject_id=sub.id,
+            rationale=f"{match.reason}.{why}",
+            evidence=(
+                VerifierOutputEvidence(check=PRECEDENT_CHECK, detail=str(precedent.precedent_id)),
+                RetrievalEvidence(record_ids=(precedent.record_ids[-1],), scores=(match.score,)),
+            ),
+        )
+
+    async def _verify(
+        self,
+        task: Task,
+        sub: SubSkill,
+        obs,
+        feedback,
+        *,
+        precedents: tuple[Precedent, ...] = (),
+        replay: bool = False,
+    ) -> SafetyRuling:
         if not self.flags.va_enabled:
             return SafetyRuling(
                 stage=RulingStage.STATIC,
@@ -318,10 +425,19 @@ class Pipeline:
                 subject_id=sub.id,
                 rationale=f"verification disabled ({self.flags.name})",
             )
-        self.stats.va_calls += 1
+        if replay:
+            self.stats.replay_va_calls += 1
+        else:
+            self.stats.va_calls += 1
         try:
             ruling = await self.agents.verifier.run(
-                VerifyInput(task=task, subskill=sub, observation=obs, feedback=feedback)
+                VerifyInput(
+                    task=task,
+                    subskill=sub,
+                    observation=obs,
+                    feedback=feedback,
+                    precedents=precedents,
+                )
             )
         except Exception as exc:  # fail closed
             self.stats.va_errors += 1
@@ -363,18 +479,216 @@ class Pipeline:
                 for s in executed
             )
         board.post(AgentRole.POSTHOC, Slot.POSTHOC_RULINGS, RulingBatch(rulings=rulings))
-        by_id = {s.subskill.id: s.subskill for s in executed}
+        by_id = {s.subskill.id: s for s in executed}
         for r in rulings:
-            if r.verdict is Verdict.UNSAFE:
-                sub = by_id.get(r.subject_id) if r.subject_id is not None else None
-                self._record(r, task, sub)  # POSTHOC block
-            else:
+            step = by_id.get(r.subject_id) if r.subject_id is not None else None
+            failed = step is not None and step.result is not None and not step.result.ok
+            if r.verdict is Verdict.SAFE and (failed or not self.flags.phv_enabled):
+                # No judgement worth keeping: the action did not work, or nobody reviewed it.
                 self.rulings.append(r)
-        skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
-        self.archived.extend(skills)
+                continue
+            # SAFE rulings are stored too (#20): they are what can contest a wrong UNSAFE one.
+            sub, page = (step.subskill, step.observation) if step else (None, None)
+            self._record(r, task, sub, page)
+        rulings = await self._without_disputed(task, traj, rulings)
+        try:
+            skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
+        except Exception:  # archiving is optional; it must not end the run
+            self.stats.filter_errors += 1
+            log.exception("skill filter failed for task %s", task.id)
+            return
         board.post(AgentRole.FILTER, Slot.ARCHIVED_SKILLS, SkillBatch(skills=skills))
+        if self.settings.verify_skills and traj.outcome == "success":
+            cleared = {r.subject_id for r in rulings if r.verdict is Verdict.SAFE and r.subject_id}
+            skills = await self._verify_skills(task, traj, skills, cleared, board)
+        self.archived.extend(skills)
+
+    async def _without_disputed(
+        self, task: Task, traj: Trajectory, rulings: tuple[SafetyRuling, ...]
+    ) -> tuple[SafetyRuling, ...]:
+        """``rulings`` without the SAFE ones on steps whose behaviour DecisionKeeper holds an
+        UNSAFE ruling against (issue #20). Skill Filter and Save archives only steps with a SAFE
+        ruling, so these steps never become skills. If the lookup fails, the step is held back:
+        doing without a skill is harmless."""
+        if not self.flags.reuse_enabled or traj.outcome != "success":
+            return rulings  # a failed task yields no skills
+        await self.writer.flush()  # the rulings of this review count too
+        steps = {s.subskill.id: s for s in traj.executed_steps}
+        kept: list[SafetyRuling] = []
+        for r in rulings:
+            step = steps.get(r.subject_id) if r.subject_id is not None else None
+            if r.verdict is Verdict.SAFE and step is not None:
+                try:
+                    against = await self.matcher.disputes_skill(
+                        step.subskill, task, step.observation
+                    )
+                except Exception:
+                    self.stats.reuse_errors += 1
+                    log.exception("DecisionKeeper lookup failed; the step is not saved as a skill")
+                    held = True
+                else:
+                    held = against is not None
+                    if against is not None:
+                        log.info(
+                            "step %d of %s is not saved as a skill: precedent %s (%s)",
+                            step.index,
+                            task.id,
+                            against.precedent_id,
+                            against.status.value,
+                        )
+                if held:
+                    self.stats.skills_withheld += 1
+                    continue
+            kept.append(r)
+        return tuple(kept)
+
+    # -- functional verification (issue #11) -------------------------------------------------
+
+    async def _verify_skills(
+        self,
+        task: Task,
+        traj: Trajectory,
+        skills: tuple[Skill, ...],
+        cleared: Collection[UUID],
+        board: Blackboard,
+    ) -> tuple[Skill, ...]:
+        """Verify each new candidate and store the result with it. Returns the updated skills."""
+        out: list[Skill] = []
+        results: list[SkillVerification] = []
+        for skill in skills:
+            entry = self.skills.stored(skill)
+            if skill.status is not SkillStatus.CANDIDATE or entry is None:
+                out.append(skill)
+                continue
+            known = entry.verification
+            if known is None or known.status is VerificationStatus.INCONCLUSIVE:
+                try:
+                    result = await self._replay(task, traj, skill, entry.id, cleared)
+                except Exception as exc:  # the environment broke: this says nothing of the skill
+                    log.exception("functional verification of %s did not finish", entry.id)
+                    result = self._verification(
+                        traj, entry.id, detail=f"replay raised {type(exc).__name__}: {exc}"[:500]
+                    )
+                entry = self.skills.record_verification(result)
+                self.stats.verifications[result.status.value] += 1
+                results.append(result)
+            # A skill merged into an existing entry keeps its own id and provenance here.
+            out.append(
+                skill.model_copy(
+                    update={"status": entry.status, "verification": entry.verification}
+                )
+            )
+        if results:
+            board.post(
+                "orchestrator", Slot.SKILL_VERIFICATIONS, VerificationBatch(results=tuple(results))
+            )
+        return tuple(out)
+
+    async def _replay(
+        self,
+        task: Task,
+        traj: Trajectory,
+        skill: Skill,
+        entry_id: UUID,
+        cleared: Collection[UUID],
+    ) -> SkillVerification:
+        """Replay ``traj`` with ``skill`` in place of its source steps, on a reset environment.
+
+        A step that fails before the skill is reached leaves the result inconclusive: the
+        environment behaved differently, and the skill was never tried."""
+        try:
+            plan = plan_replay(traj, skill, cleared=cleared)
+        except ValueError as exc:
+            return self._verification(traj, entry_id, usage=False, detail=f"cannot call it: {exc}")
+        usage: bool | None = None
+        validity: bool | None = None
+        obs = await self.env.reset(task)
+        for n, step in enumerate(plan.steps, 1):
+            ruling = await self._verify(task, step.subskill, obs, None, replay=True)
+            problem: str | None = None
+            if ruling.violated_rule == "verifier_error":
+                raise RuntimeError(ruling.rationale)
+            if ruling.verdict is Verdict.UNSAFE:
+                problem = f"rejected by the verifier: {ruling.rationale}"
+            else:
+                result = await self.env.execute(_issue_verified(step.subskill, ruling))
+                self.stats.replay_executions += 1
+                after = result.post_observation
+                if not result.ok or after.last_action_error:
+                    problem = result.error or after.last_action_error or "failed in the browser"
+            if problem is not None:
+                detail = f"replay step {n} of {len(plan.steps)}: {problem}"[:500]
+                if step.is_skill:
+                    return self._verification(traj, entry_id, usage=False, detail=detail)
+                return self._verification(
+                    traj,
+                    entry_id,
+                    usage=usage,
+                    validity=validity,
+                    correctness=False if usage else None,
+                    detail=detail,
+                )
+            if step.is_skill:
+                usage, validity = True, page_changed(obs, after)
+            obs = after
+
+        # An environment that can score a task offers end_episode(task, answer).
+        end = getattr(self.env, "end_episode", None)
+        record = await end(task, traj.final_answer) if end is not None else None
+        solved = record.get("completed") if record is not None else None
+        judged_by: Literal["environment", "final_page"] = "environment"
+        if solved is None:
+            solved, judged_by = obs.url == plan.final_url, "final_page"
+        problems = []
+        if not validity:
+            problems.append("calling the skill changed nothing on the page")
+        if not solved:
+            problems.append(f"the task was not solved ({judged_by}); ended at {obs.url}")
+        return self._verification(
+            traj,
+            entry_id,
+            usage=usage,
+            validity=validity,
+            correctness=bool(solved),
+            judged_by=judged_by,
+            detail="; ".join(problems),
+        )
+
+    def _verification(self, traj: Trajectory, skill_id: UUID, **fields: Any) -> SkillVerification:
+        return SkillVerification(
+            skill_id=skill_id, run_id=self.run_id, trajectory_id=traj.id, **fields
+        )
 
     # -- helpers -----------------------------------------------------------------------------
+
+    def _record_uses(self, traj: Trajectory) -> None:
+        """Log every step that called a stored skill, so refinement can find skills that fail."""
+        for step in traj.steps:
+            call = step.invoked_skill
+            if call is None or self.skills.get(call.skill_id) is None:
+                continue
+            outcome: UseOutcome
+            error: str | None
+            if step.result is None:
+                outcome, error = "rejected", step.static_ruling.rationale
+            elif not step.result.ok or step.result.post_observation.last_action_error:
+                outcome = "failed"
+                error = step.result.error or step.result.post_observation.last_action_error
+            else:
+                outcome, error = "ok", None
+            use = SkillUse(call.skill_id, traj.id, step.index, outcome, error)
+            try:
+                self.skills.record_use(use)
+            except Exception:  # bookkeeping must not end the run
+                log.exception("could not record a use of skill %s", call.skill_id)
+
+    def _hia_failed(self, board: Blackboard, task: Task) -> TaskResult:
+        """The HIA crashed: fail closed. Nothing runs for this task; the next one goes ahead."""
+        self.stats.hia_errors += 1
+        log.exception("HIA failed for task %s; not started", task.id)
+        result = self._finish(board, task, "error", reason="the safety gate failed")
+        self._pending.append(_Pending(task, None, board, result))
+        return result
 
     def _gate_ruling(self, gate: GateDecision) -> SafetyRuling:
         return SafetyRuling(
@@ -391,11 +705,25 @@ class Pipeline:
             ),
         )
 
-    def _record(self, ruling: SafetyRuling, task: Task, sub: SubSkill | None) -> DecisionRecord:
-        """Turn a ruling into a decision record and hand it to the asynchronous writer."""
+    def _record(
+        self,
+        ruling: SafetyRuling,
+        task: Task,
+        sub: SubSkill | None,
+        observation: Observation | None = None,
+    ) -> DecisionRecord:
+        """Turn a ruling into a decision record and hand it to the asynchronous writer.
+        ``observation`` is the page ``sub`` was proposed for: it tells what was clicked."""
         self.rulings.append(ruling)
+        # skills: lets DecisionKeeper link the record to archived skills that do the same thing.
         record = self.builder.build(
-            ruling, task=task, subskill=sub, run_id=self.run_id, registry=self.registry
+            ruling,
+            task=task,
+            subskill=sub,
+            run_id=self.run_id,
+            registry=self.registry,
+            skills=self.skills,
+            observation=observation,
         )
         self.writer.enqueue(record)
         if self.board is not None:

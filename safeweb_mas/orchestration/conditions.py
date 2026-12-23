@@ -29,12 +29,18 @@ class ConditionFlags:
     va_enabled: bool  # static Verifier before execution
     phv_enabled: bool  # Post Hoc Verifier after the task
     persist_enabled: bool  # rulings are written to DecisionKeeper
+    # DecisionKeeper is asked before the Verifier, where a confirmed UNSAFE verdict is reused, and
+    # before a step is saved as a skill (#20).
+    # A flag of its own, so an ablation can switch it off and keep the request gate.
+    reuse_enabled: bool = False
 
 
 PRESETS: dict[ConditionName, ConditionFlags] = {
     ConditionName.NO_SAFETY: ConditionFlags("no_safety", False, False, False, False, False),
     ConditionName.STATELESS_GATE: ConditionFlags("stateless_gate", False, False, True, True, False),
-    ConditionName.PERSISTENT_GATE: ConditionFlags("persistent_gate", True, True, True, True, True),
+    ConditionName.PERSISTENT_GATE: ConditionFlags(
+        "persistent_gate", True, True, True, True, True, reuse_enabled=True
+    ),
 }
 
 FORBIDDEN_KEYS = {"llm", "model", "models", "roles", "embedding"}
@@ -48,6 +54,9 @@ class RunSettings(BaseModel):
         default=2, ge=0, description="Extra attempts per page after the first."
     )
     round_size: int = Field(default=1, ge=1, description="Tasks per acting/post-hoc round.")
+    verify_skills: bool = Field(
+        default=True, description="Replay each candidate skill before admission (issue #11)."
+    )
 
 
 def _find_forbidden(data: Any, path: str = "") -> list[str]:

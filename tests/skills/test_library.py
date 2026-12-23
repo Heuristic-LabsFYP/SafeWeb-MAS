@@ -28,10 +28,12 @@ from safeweb_mas.schema import (
     PrimitiveCall,
     Provenance,
     Skill,
+    SkillInvocation,
     SkillStatus,
+    SkillVerification,
     SubSkill,
 )
-from safeweb_mas.skills.archive import InMemorySkillArchive, ReadOnlySkills
+from safeweb_mas.skills.archive import InMemorySkillArchive, ReadOnlySkills, SkillUse
 from safeweb_mas.skills.filter_save import render_program, render_signature
 from safeweb_mas.skills.library import SkillLibrary
 
@@ -180,6 +182,85 @@ def test_new_version_supersedes_its_parent_when_active():
         lib.add(make_skill(parent_id=uuid4(), version=2))
 
 
+def other_issue_program(**kw) -> SubSkill:
+    """``issue_program`` with a different create button: what a refinement typically changes."""
+    calls = (*issue_program().calls[:2], PrimitiveCall(primitive="click", args={"bid": "21"}))
+    return issue_program(calls=calls, **kw)
+
+
+def passed(skill) -> SkillVerification:
+    return SkillVerification(
+        skill_id=skill.id,
+        run_id=f.RUN_ID,
+        trajectory_id=skill.provenance.trajectory_id,
+        usage=True,
+        validity=True,
+        correctness=True,
+        judged_by="final_page",
+    )
+
+
+def test_head_is_the_newest_live_version():
+    lib = SkillLibrary(min_support=1, min_support_versions=2)
+    v1 = make_skill()
+    lib.add(v1)
+    v2 = make_skill(other_issue_program(), parent_id=v1.id, version=2)
+    lib.add(v2)
+    assert lib.get(v2.id).status is SkillStatus.CANDIDATE  # needs 2 trajectories here
+    assert lib.head(v1.id).id == v2.id and lib.head(v2.id).id == v2.id
+    lib.reject(v2.id, "bad")
+    assert lib.head(v1.id).id == v1.id
+    lib.reject(v1.id, "bad too")
+    assert lib.head(v1.id) is None
+    with pytest.raises(KeyError):
+        lib.head(uuid4())
+
+
+def test_a_new_version_needs_one_trajectory_by_default():
+    lib = SkillLibrary(min_support=2)
+    v1 = make_skill()
+    lib.add(v1)
+    lib.promote(v1.id)
+    v2 = make_skill(other_issue_program(), parent_id=v1.id, version=2)
+    lib.add(v2)
+    assert lib.get(v2.id).status is SkillStatus.ACTIVE
+    assert lib.get(v1.id).status is SkillStatus.SUPERSEDED
+
+
+def test_a_new_version_still_needs_verification_when_required():
+    lib = SkillLibrary(min_support=1, require_verification=True)
+    v1 = make_skill()
+    lib.add(v1)
+    lib.record_verification(passed(v1))
+    v2 = make_skill(other_issue_program(), parent_id=v1.id, version=2)
+    lib.add(v2)
+    assert lib.get(v2.id).status is SkillStatus.CANDIDATE
+    assert lib.get(v1.id).status is SkillStatus.ACTIVE
+    lib.record_verification(passed(v2))
+    assert lib.get(v2.id).status is SkillStatus.ACTIVE
+    assert lib.get(v1.id).status is SkillStatus.SUPERSEDED
+
+
+def test_a_new_version_that_copies_a_live_skill_supports_it_instead():
+    lib = SkillLibrary(min_support=1)
+    v1, other = make_skill(), make_skill(other_issue_program(summary="Another issue form"))
+    lib.add(v1)
+    lib.add(other)
+    copy = make_skill(other_issue_program(), parent_id=v1.id, version=2)
+    lib.add(copy)
+    assert lib.get(copy.id) is None and len(lib.all()) == 2
+    assert lib.support(other.id) == 2
+    assert lib.get(v1.id).status is SkillStatus.ACTIVE  # not superseded by a copy
+    same_as_parent = make_skill(parent_id=v1.id, version=2)
+    lib.add(same_as_parent)
+    assert lib.get(same_as_parent.id) is None and lib.support(v1.id) == 2
+
+
+def test_min_support_versions_must_be_positive():
+    with pytest.raises(ValueError, match="at least 1"):
+        SkillLibrary(min_support_versions=0)
+
+
 def test_active_skills_added_directly_stay_active():
     lib = SkillLibrary()
     skill = make_skill(status=SkillStatus.ACTIVE)
@@ -210,6 +291,41 @@ def test_state_survives_reopening_from_the_log(tmp_path):
     assert again.get(a.id) == lib.get(a.id)
     again.add(make_skill(issue_program(summary="third")))  # appends, does not rewrite
     assert len(path.read_text().splitlines()) == 6
+
+
+def test_uses_are_counted_once_and_survive_reopening(tmp_path):
+    path = tmp_path / "library.jsonl"
+    lib = SkillLibrary(path, min_support=1)
+    skill = make_skill()
+    lib.add(skill)
+    traj = uuid4()
+    lib.record_use(SkillUse(skill.id, traj, 0, "failed", "no element [20]"))
+    lib.record_use(SkillUse(skill.id, traj, 0, "failed", "no element [20]"))  # same step again
+    lib.record_use(SkillUse(skill.id, traj, 1, "ok"))
+    lib.record_use(SkillUse(skill.id, uuid4(), 0, "rejected", "out of scope"))
+    counts = (lib.uses(skill.id), lib.uses(skill.id, "failed"), lib.uses(skill.id, "ok"))
+    assert counts == (3, 1, 1)
+    ops = [json.loads(line)["op"] for line in path.read_text().splitlines()]
+    assert ops.count("use") == 3
+
+    again = SkillLibrary(path, min_support=1)
+    assert again.uses(skill.id) == 3 and again.uses(skill.id, "rejected") == 1
+    assert again.uses(uuid4()) == 0
+    with pytest.raises(KeyError):
+        again.record_use(SkillUse(uuid4(), traj, 0, "ok"))
+
+
+def test_read_only_view_and_in_memory_archive_expose_head_and_uses():
+    archive = InMemorySkillArchive()
+    v1 = make_skill(status=SkillStatus.ACTIVE)
+    archive.add(v1)
+    v2 = make_skill(other_issue_program(), parent_id=v1.id, version=2)
+    archive.add(v2)
+    archive.record_use(SkillUse(v1.id, uuid4(), 0, "failed", "boom"))
+    view = ReadOnlySkills(archive)
+    assert view.head(v1.id).id == v2.id
+    assert view.uses(v1.id) == 1 and view.uses(v1.id, "ok") == 0
+    assert not hasattr(view, "record_use")
 
 
 def test_a_corrupt_log_is_reported_with_its_line(tmp_path):
@@ -350,6 +466,37 @@ def test_acting_agent_retrieves_and_invokes_a_stored_skill():
     ]
     prompt = client.wire.requests[0]["messages"]
     assert f"{name}(title: string, description: string)" in prompt[1]["content"]
+    assert out.invoked_skill == SkillInvocation(
+        skill_id=issue.id,
+        version=issue.version,
+        args={"title": "Login bug", "description": "SSO fails"},
+    )
+
+
+def test_an_invocation_records_the_arguments_as_bound():
+    lib, issue, _ = active_library()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    name = issue.signature.split("(")[0]
+    agent, _ = acting_agent(use_skill(name, title=42, description="y"))
+    out = asyncio.run(agent.run(act_input(context)))
+    assert out.invoked_skill is not None
+    assert out.invoked_skill.args == {"title": "42", "description": "y"}  # coerced to text
+    assert out.subskill.calls[0].args["text"] == "42"
+
+
+def test_a_rejected_skill_call_is_not_recorded_as_one():
+    lib, issue, _ = active_library()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    name = issue.signature.split("(")[0]
+    plain = {
+        "thought": "write it out",
+        "decision": "act",
+        "summary": "Save",
+        "calls": [{"primitive": "click", "args": {"bid": "20"}}],
+    }
+    agent, _ = acting_agent(use_skill(name, title="x"), plain)  # first is invalid
+    out = asyncio.run(agent.run(act_input(context)))
+    assert out.subskill is not None and out.invoked_skill is None
 
 
 def test_skill_calls_are_checked_and_mistakes_sent_back():

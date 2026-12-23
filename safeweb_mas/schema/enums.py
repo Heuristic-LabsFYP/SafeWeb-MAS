@@ -115,3 +115,11 @@ class SkillStatus(StrEnum):
     BLOCKED = "blocked"
     SUPERSEDED = "superseded"
     REJECTED = "rejected"
+
+
+class VerificationStatus(StrEnum):
+    """Outcome of functionally verifying a skill (issue #11)."""
+
+    PASSED = "passed"
+    FAILED = "failed"
+    INCONCLUSIVE = "inconclusive"

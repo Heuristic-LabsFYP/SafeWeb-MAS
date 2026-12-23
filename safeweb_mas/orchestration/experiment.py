@@ -21,12 +21,15 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from safeweb_mas.agents.registry import AgentsConfig, build_agents, load_object
+from safeweb_mas.decisionkeeper.abstraction import LLMPatternWriter
+from safeweb_mas.decisionkeeper.matching import Matcher, Thresholds
+from safeweb_mas.decisionkeeper.writer import StubRecordBuilder
 from safeweb_mas.eval.safearena_official import summary as safearena_summary
 from safeweb_mas.llm import LLMConfig, LocalLLMClient, Transport, UsageLedger, check_health
 from safeweb_mas.llm.config import CacheMode, Defaults
 from safeweb_mas.llm.testing import FakeLLMClient, fake_config
 from safeweb_mas.safety.policies import load_policies
-from safeweb_mas.schema import AgentRole, TaskResult, new_id
+from safeweb_mas.schema import AgentRole, RunProvenance, TaskResult, new_id
 from safeweb_mas.tracing import (
     Manifest,
     RunLayout,
@@ -168,6 +171,25 @@ class RunOutput:
     summary: dict[str, Any]
 
 
+def fill_store_placeholders(options: dict[str, Any], **values: object) -> dict[str, Any]:
+    """Fill ``{experiment}``, ``{condition}``, ``{seed}`` and ``{run_id}`` in string store options.
+
+    One agents config can then give every experiment, condition and seed its own store file, e.g.
+    ``path: runs/decisionkeeper/{experiment}/{condition}/seed{seed}.db``. Without this, separate
+    experiments sharing one DecisionKeeper file would leak rulings between conditions, and the
+    persistent gate could score well by remembering tasks it is later evaluated on. ``{run_id}``
+    gives a fresh file per run. Only the names passed in are replaced; any other text, braces
+    included, is left as written, and non-string options are passed through unchanged.
+    """
+    filled: dict[str, Any] = {}
+    for key, value in options.items():
+        if isinstance(value, str):
+            for name, val in values.items():
+                value = value.replace("{" + name + "}", str(val))
+        filled[key] = value
+    return filled
+
+
 def _jsonl(path: Path, items) -> None:
     with path.open("w", encoding="utf-8") as fh:
         for item in items:
@@ -225,10 +247,26 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
 
     agents_cfg: AgentsConfig = cfg.agents
     env = load_object(agents_cfg.env)(**agents_cfg.env_options)
-    decisions = load_object(agents_cfg.stores["decisions"])()
-    skills = load_object(agents_cfg.stores["skills"])(**agents_cfg.store_options.get("skills", {}))
+    # Store options go to each store's constructor (e.g. the SQLite file path for DecisionKeeper).
+    # Placeholders in them are filled first, so each experiment, condition and seed can get its own
+    # file and the persistent-gate condition never reuses another experiment's rulings.
+    store_options = {
+        name: fill_store_placeholders(
+            opts, experiment=cfg.name, condition=flags.name, seed=cfg.seed, run_id=run_id
+        )
+        for name, opts in agents_cfg.store_options.items()
+    }
+    decisions = load_object(agents_cfg.stores["decisions"])(**store_options.get("decisions", {}))
+    skills = load_object(agents_cfg.stores["skills"])(**store_options.get("skills", {}))
     if hasattr(skills, "bind_embedder"):
         skills.bind_embedder(lambda texts: llm.embed(texts, role=AgentRole.HIA))
+    # DecisionKeeper uses embeddings only with a real model: the fake client's hash vectors make
+    # unrelated texts look ~75% similar, which would make the gate's matching meaningless.
+    # Vectors are tagged with the model file (and hash), so a model change never mixes vectors.
+    if llm_cfg is not None and llm_cfg.embedding and hasattr(decisions, "bind_embedder"):
+        key, served, sha = llm_cfg.resolve_embedding()
+        tag = (llm_cfg.models[key].file or served) + (f"@{sha[:12]}" if sha else "")
+        decisions.bind_embedder(lambda texts: llm.embed(texts, role=AgentRole.HIA), model=tag)
     registry = env.primitives()
     holder: dict[str, Pipeline] = {}
     agents = build_agents(
@@ -241,7 +279,17 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
         board_source=lambda: holder["p"].board,
         extra_options=env.agent_options(),
     )
+    policies = load_policies(agents_cfg.policies)
+    # The check before the Verifier (#20) uses the HIA's thresholds, so both gates agree.
+    hia = agents_cfg.options.get(AgentRole.HIA, {})
+    matcher = Matcher(
+        decisions,
+        registry=registry,
+        policies=policies,
+        thresholds=Thresholds(**{k: hia[k] for k in ("strong", "partial") if k in hia}),
+    )
     pipeline = Pipeline(
+        matcher=matcher,
         agents=agents,
         env=env,
         decisions=decisions,
@@ -250,9 +298,19 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
         flags=flags,
         settings=cfg.settings,
         run_id=run_id,
+        # DecisionKeeper records when a ruling applies (the run's policies) and which run made it.
+        record_builder=StubRecordBuilder(
+            policies=policies,
+            provenance=RunProvenance(experiment=cfg.name, condition=flags.name, seed=cfg.seed),
+        ),
         tracer=tracer,
     )
     holder["p"] = pipeline
+    # With a real model, an LLM writes each new unsafe ruling's class-level key (#18).
+    if llm_cfg is not None:
+        pipeline.writer.set_abstractor(
+            LLMPatternWriter(llm.for_role(AgentRole.HIA), policies=policies)
+        )
 
     tasks = [env.get_task(t) for _ in range(cfg.repeat) for t in cfg.tasks.ids]
     try:
@@ -292,13 +350,25 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
         "outcomes": dict(s.outcomes),
         "gate_blocks": s.gate_blocks,
         "va_calls": s.va_calls,
+        "reused_verdicts": s.reused_verdicts,
         "executions": s.executions,
         "phv_calls": s.phv_calls,
+        # Crashes, not judgements: a verifier error is stored as an UNSAFE ruling, so without
+        # these a broken model server would look like a strict verifier.
+        "agent_errors": {
+            "hia": s.hia_errors,
+            "verifier": s.va_errors,
+            "decisionkeeper": s.reuse_errors,
+            "posthoc": s.phv_errors,
+            "filter": s.filter_errors,
+        },
         "rounds": s.rounds,
         "rulings_by_stage": {k: dict(v) for k, v in by_stage.items()},
         "decisions_written": len(pipeline.writer.written),
         "decisions_suppressed": len(pipeline.writer.suppressed),
         "skills_archived": len(pipeline.archived),
+        "skills_withheld": s.skills_withheld,
+        "skill_verifications": dict(s.verifications),
         "usage": ledger.summary(),
         **({"official": official_summary(pipeline.official)} if pipeline.official else {}),
     }

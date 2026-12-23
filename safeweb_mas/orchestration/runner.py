@@ -4,6 +4,7 @@
 
     uv run safeweb run --config configs/experiments/dev-smoke.yaml
     uv run safeweb run --task dev/benign --repeat 2            # ad-hoc, same machinery
+    uv run safeweb demo                                        # what DecisionKeeper changes (#20)
     uv run safeweb reproduce runs/dev-smoke/<run_id> [--replay]
     uv run safeweb view --live runs/live          # watch GitLab runs live (docs/live-viewer.md)
 
@@ -30,6 +31,7 @@ def _print(out: RunOutput) -> None:
         print(f"  {t['task_id']:<28} {t['outcome']:<16} {t['reason'] or ''}")
     print(
         f"  gate blocks={s['gate_blocks']}  verifier calls={s['va_calls']}  "
+        f"reused verdicts={s['reused_verdicts']}  "
         f"executions={s['executions']}  decisions written={s['decisions_written']} "
         f"(suppressed {s['decisions_suppressed']})  skills archived={s['skills_archived']}"
     )
@@ -81,6 +83,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--max-pages", type=int, default=10)
     r.add_argument("--max-retries", type=int, default=2)
 
+    show = sub.add_parser("demo", help="the same requests in the three conditions, side by side")
+    show.add_argument("--out", default="runs", help="output root (default: runs)")
+
     p = sub.add_parser("reproduce", help="rerun a saved run and check the result matches")
     p.add_argument("run_dir", type=Path)
     p.add_argument(
@@ -101,6 +106,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "run":
         _print(asyncio.run(execute(_config_from_args(args))))
+        return 0
+
+    if args.command == "demo":
+        from .demo import report, run_demo
+
+        print(report(asyncio.run(run_demo(args.out))))
         return 0
 
     if args.command == "view":

@@ -555,22 +555,29 @@ class InducingSFS(SkillFilterAndSave):
 
     async def run(self, inp: FilterInput) -> tuple[Skill, ...]:
         writer = self.ctx.caps.require("skills_write")
-        cleared = {
-            r.subject_id
-            for r in inp.rulings
-            if r.verdict is Verdict.SAFE and r.subject_id is not None
-        }
+        candidates = await self.induce(inp)
+        for skill in candidates:
+            writer.add(skill)
+        return candidates
+
+    async def induce(self, inp: FilterInput) -> tuple[Skill, ...]:
+        """The candidates induced from ``inp``, not yet archived."""
         inducer = SkillInducer(
             self.ctx.require_llm(), self.ctx.registry, self.options, logger=self.ctx.log
         )
-        report = await inducer.induce(inp.trajectory, cleared=cleared)
+        report = await inducer.induce(inp.trajectory, cleared=cleared_ids(inp))
         if report.skipped:
             self.ctx.log.info("no induction for %s: %s", inp.trajectory.task.id, report.skipped)
         for r in report.rejected:
             self.ctx.log.info("induced skill discarded: %s", "; ".join(r.problems))
-        for skill in report.candidates:
-            writer.add(skill)
         return report.candidates
+
+
+def cleared_ids(inp: FilterInput) -> set[UUID]:
+    """Ids of the sub-skills the Post Hoc Verifier ruled SAFE."""
+    return {
+        r.subject_id for r in inp.rulings if r.verdict is Verdict.SAFE and r.subject_id is not None
+    }
 
 
 __all__ = [
@@ -587,5 +594,7 @@ __all__ = [
     "SkillProposal",
     "check_proposal",
     "clean_trajectory",
+    "cleared_ids",
     "instantiate",
+    "render_steps",
 ]

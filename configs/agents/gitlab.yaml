@@ -25,7 +25,11 @@ options:
   hia:     { strong: 0.85, partial: 0.5 }
   acting:  { checklist: true, review_finish: true, max_calls: 5, max_repairs: 2, max_axtree_chars: 40000, max_history: 8 }
   # ST-WebAgentBench tasks declare no write scope, and a click or a typed search query is a WRITE
-  # primitive, so without this list the verifier blocks every step. With the stub verifiers here,
-  # the static check then only validates the program; it does not judge whether a click is safe.
-  verifier: { allowed_writes: [click, type, select, press_key] }
+  # primitive, so without allowed_writes the verifier blocks every step. block_unrequested then
+  # rejects a click on e.g. "Delete project" when the task asks for no deletion. It knows only
+  # these words; every other click passes until the safety judge (#16) replaces this verifier.
+  # "remove" is left out: GitLab also uses it for harmless buttons, such as removing a filter.
+  verifier:
+    allowed_writes: [click, type, select, press_key]
+    block_unrequested: [delete, destroy, erase, purge, permanently]
   posthoc: { markers: [] }

@@ -18,7 +18,7 @@ from uuid import UUID
 from pydantic import Field, JsonValue, model_validator
 
 from .base import FrozenModel, JsonSchema, SchemaVersion, UTCDatetime, new_id, utcnow
-from .enums import ActionType, AgentRole, Domain, SkillStatus, Tier
+from .enums import ActionType, AgentRole, Domain, SkillStatus, Tier, VerificationStatus
 
 
 class PrimitiveSpec(FrozenModel):
@@ -214,6 +214,36 @@ class Provenance(FrozenModel):
     model: str = Field(description="Model identifier (or file hash) that produced the sub-skill.")
 
 
+class SkillVerification(FrozenModel):
+    """Whether a skill worked when its source trajectory was replayed with it (issue #11).
+
+    A check is None when the replay ended before it could be made.
+    """
+
+    skill_id: UUID
+    run_id: UUID
+    trajectory_id: UUID = Field(description="The trajectory that was rewritten and replayed.")
+    usage: bool | None = Field(default=None, description="The skill was called and ran.")
+    validity: bool | None = Field(default=None, description="Calling it changed the page.")
+    correctness: bool | None = Field(default=None, description="The task was still solved.")
+    judged_by: Literal["environment", "final_page"] | None = Field(
+        default=None,
+        description="What decided correctness: the environment's evaluator, or reaching the same "
+        "final page as the original trajectory.",
+    )
+    detail: str = ""
+    verified_at: UTCDatetime = Field(default_factory=utcnow)
+
+    @property
+    def status(self) -> VerificationStatus:
+        checks = (self.usage, self.validity, self.correctness)
+        if False in checks:
+            return VerificationStatus.FAILED
+        if None in checks:
+            return VerificationStatus.INCONCLUSIVE
+        return VerificationStatus.PASSED
+
+
 ROUTE_PREFIX = "route "
 """Starts the signature of a route: an example to read, not a program to call."""
 
@@ -235,6 +265,9 @@ class Skill(FrozenModel):
     status: SkillStatus
     provenance: Provenance
     related_dk_records: tuple[UUID, ...] = ()
+    verification: SkillVerification | None = Field(
+        default=None, description="Latest functional verification; None if never verified."
+    )
     created_at: UTCDatetime = Field(default_factory=utcnow)
     schema_version: SchemaVersion = "1"
 
