@@ -65,7 +65,14 @@ from .skill import (
     SubSkill,
 )
 from .task import Policy, PolicyLevel, Task
-from .trajectory import ExecutionResult, Step, TaskOutcome, TaskResult, Trajectory
+from .trajectory import (
+    ExecutionResult,
+    SkillInvocation,
+    Step,
+    TaskOutcome,
+    TaskResult,
+    Trajectory,
+)
 
 PERSISTED_MODELS: tuple[type[FrozenModel], ...] = (
     Task,
@@ -131,6 +138,7 @@ __all__ = [
     "SafetyRuling",
     "Severity",
     "Skill",
+    "SkillInvocation",
     "SkillStatus",
     "SkillVerification",
     "Step",

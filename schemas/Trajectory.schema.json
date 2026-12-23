@@ -614,6 +614,36 @@
       "title": "Severity",
       "type": "string"
     },
+    "SkillInvocation": {
+      "additionalProperties": false,
+      "description": "A stored skill that the Acting Agent called instead of writing the calls itself.",
+      "properties": {
+        "args": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "The skill's inputs, as bound for this call.",
+          "title": "Args",
+          "type": "object"
+        },
+        "skill_id": {
+          "format": "uuid",
+          "title": "Skill Id",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "skill_id",
+        "version"
+      ],
+      "title": "SkillInvocation",
+      "type": "object"
+    },
     "Step": {
       "additionalProperties": false,
       "description": "One compose-verify(-execute) attempt on one page.",
@@ -627,6 +657,18 @@
           "minimum": 0,
           "title": "Index",
           "type": "integer"
+        },
+        "invoked_skill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillInvocation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The stored skill this step's calls came from; None for calls the Acting Agent wrote itself. Lets execution feedback reach the skill (issue #12)."
         },
         "observation": {
           "$ref": "#/$defs/Observation"
