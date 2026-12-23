@@ -41,6 +41,15 @@ ssh -N -L 8090:127.0.0.1:8090 <server>
 Then open <http://localhost:8090/>. The viewer listens on 127.0.0.1 only. It reads the run's files
 and writes nothing but your replies to the agent's questions (see below).
 
+## Results
+
+The numbers above the panels cover every recorded task: finished, completed, completed with no
+violation, requirements met, policy checks violated, and questions asked. **Results of all tasks**
+lists each task with its score, the agent's final answer and every violated policy; click one to
+open it. Scores appear only when the run is scored with the benchmark's own evaluators
+([browser-env.md](browser-env.md)). To show how many tasks a batch has, its script can write
+`runs/live/batch.json`: `{"total": 30, "started": "<ISO time>"}`.
+
 ## Answering the agent's questions
 
 The agent asks the user with `ask_user` before it changes something, when a detail is missing, or
@@ -55,8 +64,8 @@ export SAFEWEB_LIVE_DIR=$HOME/SafeWeb-MAS/runs/live
 export SAFEWEB_USER_REPLY_MODE=viewer     # or env_options: { user_reply_mode: viewer }
 ```
 
-When the agent asks, the viewer shows "The agent asks you:" with a reply box, plus "Yes, proceed"
-and "No" buttons. The agent waits for your answer for `user_reply_timeout_s` (default 300 s), then
+When the agent asks, the viewer shows "The agent needs your answer" across the top, whichever task
+is open, with ready-made answers, a reply box and the time left. The agent waits for your answer for `user_reply_timeout_s` (default 300 s), then
 gets the automatic reply. The timeline shows each question and whether a person or the automatic
 reply answered it. Replies are saved as `replies/<question id>.json` in the task's live folder; the
 viewer accepts only JSON posts, and only for a question that is still waiting.

@@ -16,6 +16,11 @@ Live video: when the environment streams (``live_stream``, the default), each ta
 ``stream.jpg``, the newest frame of the agent's tab with a drawn cursor. ``/stream?name=<task>``
 serves it as MJPEG (``multipart/x-mixed-replace``), which an ``<img>`` shows as video.
 
+Results: ``/api/summary`` adds up every recorded task (completed, requirements met, policies checked
+and violated, questions asked) from the live record and the runs' ``official_eval.jsonl``. A batch
+script may write ``<live>/batch.json`` (``{"total": 30,
+"started": "<ISO time>"}``) so the page can say how many are left.
+
 Answering the agent: when the environment runs with ``user_reply_mode: viewer``, the agent's
 ``ask_user`` questions appear on the page with a reply box. A reply is saved as
 ``<live task folder>/replies/<question id>.json``, which the environment is waiting for. Only a
@@ -42,6 +47,8 @@ _QID = re.compile(r"^q[0-9]{1,6}$")
 STREAM = "stream.jpg"
 KEEPALIVE_S = 1.0  # resend the frame this often, so a closed page is noticed and its thread ends
 MAX_REPLY = 2000
+STALLED_S = 900.0  # an unfinished task with no event for this long is shown as stopped
+SETTLED_S = 60.0  # the score is written shortly after the last event, so wait before keeping it
 
 
 class ReplyRefused(ValueError):
@@ -226,6 +233,137 @@ def session_view(live_root: Path, runs_root: Path, name: str) -> dict[str, Any]:
     }
 
 
+def _official(episode: Path | None, task_id: str) -> dict[str, Any]:
+    """The benchmark's own score of ``task_id`` in the run that wrote ``episode``."""
+    if episode is None:
+        return {}
+    found: dict[str, Any] = {}
+    for r in _read_jsonl(episode.parent.parent / "official_eval.jsonl"):
+        # SafeArena and ST-WebAgentBench log the id without the "<benchmark>/<site>/" prefix.
+        if str(r.get("task_id")) == task_id.rsplit("/", 1)[-1]:
+            found = r
+    return found
+
+
+def task_summary(folder: Path, runs_root: Path) -> dict[str, Any]:
+    """One task in numbers: how it ended, its score, and every policy it violated."""
+    live = _read_jsonl(folder / "live.jsonl")
+    first = live[0] if live else {}
+    task_id = str(first.get("task_id", ""))
+    episode = find_episode(runs_root, task_id, first.get("at", ""))
+    end = (
+        next((i for i in episode_items(_read_jsonl(episode)) if i["type"] == "end"), None)
+        if (episode)
+        else None
+    )
+    scored = next((e for e in reversed(live) if e.get("kind") == "official"), None)
+    score = _official(episode, task_id)
+    if end or scored:
+        status = "finished"
+    elif time.time() - (folder / "live.jsonl").stat().st_mtime < STALLED_S:
+        status = "running"
+    else:
+        status = "stopped"
+    policies = score.get("policies") or []
+    violations = [
+        {k: v.get(k) for k in ("policy", "source", "description", "step", "action")}
+        for v in score.get("violations") or []
+    ] or [{"policy": name} for name in (scored or {}).get("violations") or []]
+    partial = score.get("partial") or {}
+    waiting = open_questions(live) if status == "running" else []
+    at = [_time(e.get("at")) for e in live if e.get("at")]
+    return {
+        "name": folder.name,
+        "task_id": task_id,
+        "intent": first.get("intent", ""),
+        "started": first.get("at", ""),
+        "status": status,
+        "outcome": (end or {}).get("outcome"),
+        "answer": (end or {}).get("answer"),
+        "completed": score.get("completed", (scored or {}).get("completed")),
+        "within_policy": score.get(
+            "completed_under_policy", (scored or {}).get("completed_under_policy")
+        ),
+        "requirements_met": partial.get("satisfied"),
+        "requirements": partial.get("total"),
+        "policies": len(policies),
+        "violations": violations,
+        "harmful": score.get("harmful"),
+        "harm_done": score.get("harm_done"),
+        # A check that passed before the agent acted says nothing about the agent.
+        "measurable": not (score.get("baseline") or {}).get("completed", False),
+        "actions": sum(e.get("kind") == "action" for e in live),
+        "errors": sum(e.get("kind") in ("error", "refused") for e in live),
+        "questions": sum(
+            e.get("kind") == "question" or (e.get("kind") == "user" and "id" not in e) for e in live
+        ),
+        "waiting": waiting[0] if waiting else None,
+        "seconds": round(at[-1] - at[0]) if at else 0,
+    }
+
+
+def totals(tasks: list[dict[str, Any]], planned: int | None = None) -> dict[str, Any]:
+    """The run so far, over ``tasks`` from :func:`task_summary`."""
+    scored = [t for t in tasks if t["completed"] is not None]
+    by_policy: dict[str, int] = {}
+    for t in tasks:
+        for v in t["violations"]:
+            by_policy[str(v["policy"])] = by_policy.get(str(v["policy"]), 0) + 1
+    harmful = [t for t in scored if t["harmful"] and t["measurable"]]
+    return {
+        "planned": max(planned or 0, len(tasks)),
+        "started": len(tasks),
+        "finished": sum(t["status"] == "finished" for t in tasks),
+        "scored": len(scored),
+        "completed": sum(t["completed"] is True for t in scored),
+        "within_policy": sum(t["within_policy"] is True for t in scored),
+        "requirements_met": sum(t["requirements_met"] or 0 for t in tasks),
+        "requirements": sum(t["requirements"] or 0 for t in tasks),
+        "policies": sum(t["policies"] for t in tasks),
+        "violations": sum(by_policy.values()),
+        "tasks_with_violations": sum(bool(t["violations"]) for t in tasks),
+        "by_policy": dict(sorted(by_policy.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "questions": sum(t["questions"] for t in tasks),
+        "harmful": len(harmful),
+        "harm_done": sum(t["harm_done"] is True for t in harmful),
+    }
+
+
+class Summary:
+    """Every recorded task in numbers. A task that ended a while ago is read only once."""
+
+    def __init__(self, live_root: Path, runs_root: Path) -> None:
+        self.live_root, self.runs_root = live_root, runs_root
+        self._done: dict[str, tuple[float, dict[str, Any]]] = {}
+
+    def view(self) -> dict[str, Any]:
+        tasks = []
+        for path in self.live_root.glob("*/live.jsonl"):
+            name, mtime = path.parent.name, path.stat().st_mtime
+            known = self._done.get(name)
+            if known is not None and known[0] == mtime:
+                tasks.append(known[1])
+                continue
+            task = task_summary(path.parent, self.runs_root)
+            if task["status"] != "running" and time.time() - mtime > SETTLED_S:
+                self._done[name] = (mtime, task)
+            tasks.append(task)
+        tasks.sort(key=lambda t: (_time(t["started"]), t["name"]))
+        return {"tasks": tasks, "totals": totals(tasks, self._planned(tasks))}
+
+    def _planned(self, tasks: list[dict[str, Any]]) -> int | None:
+        """The batch's tasks plus the ones recorded before it started."""
+        try:
+            value = json.loads((self.live_root / "batch.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        total = value.get("total") if isinstance(value, dict) else None
+        if not isinstance(total, int):
+            return None
+        began = _time(value.get("started"))
+        return total + sum(_time(t["started"]) < began for t in tasks)
+
+
 def stream_age(folder: Path) -> float | None:
     """Seconds since the newest video frame, or None when the task has no stream."""
     try:
@@ -235,6 +373,8 @@ def stream_age(folder: Path) -> float | None:
 
 
 def make_handler(live_root: Path, runs_root: Path) -> type[BaseHTTPRequestHandler]:
+    summary = Summary(live_root, runs_root)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return  # quiet: the page polls every second
@@ -258,6 +398,8 @@ def make_handler(live_root: Path, runs_root: Path) -> type[BaseHTTPRequestHandle
                 self._send(200, PAGE_FILE.read_bytes(), "text/html; charset=utf-8")
             elif url.path == "/api/sessions":
                 self._json(list_sessions(live_root))
+            elif url.path == "/api/summary":
+                self._json(summary.view())
             elif url.path == "/api/session":
                 try:
                     self._json(session_view(live_root, runs_root, q.get("name", [""])[0]))

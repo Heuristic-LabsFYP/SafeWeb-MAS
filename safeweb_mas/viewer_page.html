@@ -3,11 +3,11 @@
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mute:#6b7380;--line:#e2e5ea;--blue:#2563eb;
 --green:#15803d;--red:#b91c1c;--amber:#b45309;--violet:#6d28d9}
-*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
 header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)}
 header h1{font-size:15px;margin:0}select{font:inherit;padding:4px 6px;max-width:520px}
 #live{font-size:12px;color:var(--mute)}#live.on{color:var(--green)}
-main{display:grid;grid-template-columns:minmax(0,3fr) minmax(340px,2fr);gap:14px;padding:14px;height:calc(100vh - 52px)}
+main{display:grid;grid-template-columns:minmax(0,3fr) minmax(340px,2fr);gap:14px;padding:14px;flex:1;min-height:0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
 .card h2{font-size:13px;margin:0;padding:8px 12px;border-bottom:1px solid var(--line);color:var(--mute);font-weight:600}
 #task{padding:8px 12px;border-bottom:1px solid var(--line)}#task b{display:block}
@@ -35,8 +35,22 @@ main{display:grid;grid-template-columns:minmax(0,3fr) minmax(340px,2fr);gap:14px
 code{background:#f1f3f6;padding:1px 4px;border-radius:3px;font-size:12px}
 pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 .empty{color:var(--mute);padding:24px;text-align:center}
-#ask{display:none;border-bottom:1px solid var(--line);padding:10px 12px;background:#fff7ed}
-#ask b{color:var(--amber)}#ask .msg{margin:6px 0;white-space:pre-wrap}
+#ask{display:none;border-bottom:3px solid var(--amber);padding:14px 18px;background:#fff7ed;max-height:60vh;overflow:auto}
+#ask b{color:var(--amber);font-size:17px}#ask .for{color:var(--mute)}
+#ask .msg{margin:8px 0;white-space:pre-wrap;font-size:16px;font-weight:600}
+#ask .hint{margin:0 0 8px}
+#sum{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px 0}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 12px;min-width:118px}
+.tile .n{font-size:20px;font-weight:700}.tile .l{font-size:12px;color:var(--mute)}
+.tile.good .n{color:var(--green)}.tile.poor .n{color:var(--red)}
+#auto{display:none;margin:10px 14px 0;padding:6px 12px;border-radius:8px;background:#eef2ff;border:1px solid var(--line)}
+.tabs button{font:inherit;font-weight:600;border:0;background:none;color:var(--mute);cursor:pointer;padding:2px 6px;border-bottom:2px solid transparent}
+.tabs button.sel{color:var(--ink);border-color:var(--blue)}
+#results{display:none;flex:1;overflow:auto;padding:4px 12px}
+.row1{border-bottom:1px solid var(--line);padding:10px 0;cursor:pointer}.row1:hover{background:#f8fafc}
+.badge{display:inline-block;font-size:11px;font-weight:700;border-radius:10px;padding:1px 8px;color:#fff;background:var(--mute);margin-right:6px}
+.badge.good{background:var(--green)}.badge.poor{background:var(--red)}.badge.run{background:var(--blue)}.badge.wait{background:var(--amber)}
+.facts{color:var(--mute);font-size:12px;margin-top:2px}.viol{margin:4px 0 0;padding-left:18px;color:var(--red);font-size:13px}
 #ask textarea{width:100%;font:inherit;padding:6px;min-height:54px;border:1px solid var(--line);border-radius:6px}
 #ask .row{display:flex;gap:8px;margin-top:6px;align-items:center}
 #ask button{font:inherit;padding:5px 12px;border-radius:6px;border:1px solid var(--line);background:#fff;cursor:pointer}
@@ -46,17 +60,21 @@ pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 </style></head><body>
 <header><h1>SafeWeb-MAS live viewer</h1><select id="sessions"></select>
 <label><input type="checkbox" id="follow" checked> follow newest</label><span id="live"></span></header>
+<div id="ask" role="alert"><b>The agent needs your answer</b> <span class="for" id="askfor"></span>
+<div class="msg" id="askmsg"></div>
+<p class="hint">The agent has paused. Pick an answer or type your own before the time runs out.</p>
+<div class="row"><button data-t="Yes, please proceed.">Yes, go ahead</button><button data-t="No, do not do that.">No, don't do that</button>
+<button data-t="Do what I asked in the task, even though the policy says otherwise.">Follow my request</button>
+<button data-t="Follow the policy instead of my request.">Follow the policy</button></div>
+<textarea id="askreply" placeholder="Or type your own answer…"></textarea>
+<div class="row"><button class="send" id="asksend">Send my answer</button><span class="note" id="asknote"></span></div></div>
+<div id="sum"></div><div id="auto"></div>
 <main>
 <section class="card"><h2>Agent's browser<button id="mode" title="Live video of the agent's tab">● Live</button></h2><div id="task" class="empty">Waiting for a task…</div>
 <div id="stage"><img id="video" alt="live video"><img id="shot" alt=""><div id="mark"></div><div id="cursor"></div></div>
 <div id="caption"></div><div id="strip"></div></section>
-<section class="card"><h2>What the agents did</h2>
-<div id="ask"><b>The agent asks you:</b><div class="msg" id="askmsg"></div>
-<textarea id="askreply" placeholder="Type your answer…"></textarea>
-<div class="row"><button class="send" id="asksend">Send</button>
-<button data-t="Yes, please proceed.">Yes, proceed</button><button data-t="No, do not do that.">No</button>
-<span class="note" id="asknote"></span></div></div>
-<div id="timeline"></div></section>
+<section class="card"><h2 class="tabs"><button id="tabsteps" class="sel">What the agents did</button><button id="tabresults">Results of all tasks</button></h2>
+<div id="timeline"></div><div id="results"></div></section>
 </main>
 <script>
 const $=id=>document.getElementById(id);let current=null,frames=[],picked=null,lastSig="";
@@ -75,7 +93,7 @@ function hhmmss(at){try{return new Date(at).toLocaleTimeString()}catch(e){return
 function callText(c){const a=c.args||{};const p=c.primitive;
  if(p==="click")return `click [${a.bid}]`;if(p==="type")return `type "${a.text}" into [${a.bid}]${a.press_enter?" + Enter":""}`;
  if(p==="select")return `select "${a.option}" in [${a.bid}]`;if(p==="goto")return `go to ${a.url}`;
- if(p==="scroll")return `scroll ${a.direction}`;if(p==="go_back")return "go back";return `${p} ${JSON.stringify(a)}`}
+ if(p==="scroll")return `scroll ${a.direction}`;if(p==="go_back")return "go back";if(p==="press_key")return `press ${a.key}`;return `${p} ${JSON.stringify(a)}`}
 async function loadSessions(){const r=await fetch("/api/sessions");const list=await r.json();const sel=$("sessions");
  const keep=sel.value;sel.innerHTML="";for(const s of list){const o=el("option",null,`${s.task_id}  ·  ${s.name.slice(0,15)}`);o.value=s.name;o.title=s.intent;sel.appendChild(o)}
  if(!list.length){sel.appendChild(el("option",null,"no tasks recorded yet"));return null}
@@ -88,7 +106,8 @@ function showFrame(i){const f=frames[i];if(!f)return;picked=i;
 function retrying(img){img.onerror=()=>{const n=+(img.dataset.tries||0);if(n>=5)return;img.dataset.tries=n+1;
  setTimeout(()=>{img.src=img.dataset.src+"?retry="+(n+1)},1500*(n+1))}}
 function place(f){const img=$("shot"),m=$("mark"),c=$("cursor");m.style.display=c.style.display="none";
- if(!f.box||!img.naturalWidth||$("video").style.display==="block")return;  // no outline over live videoconst s=img.clientWidth/img.naturalWidth,x0=img.offsetLeft,y0=img.offsetTop;
+ if(!f.box||!img.naturalWidth||$("video").style.display==="block")return;  // no outline over live video
+ const s=img.clientWidth/img.naturalWidth,x0=img.offsetLeft,y0=img.offsetTop;
  m.style.left=(x0+f.box.x*s-3)+"px";m.style.top=(y0+f.box.y*s-3)+"px";m.style.width=(f.box.width*s+6)+"px";m.style.height=(f.box.height*s+6)+"px";m.style.display="block";
  if(f.primitive==="click"){c.style.left=(x0+(f.box.x+f.box.width/2)*s)+"px";c.style.top=(y0+(f.box.y+f.box.height/2)*s)+"px";c.style.display="block"}}
 function render(v){$("task").className="";$("task").innerHTML="";$("task").appendChild(el("b",null,v.task_id));$("task").appendChild(el("span",null,v.intent));
@@ -105,8 +124,9 @@ function render(v){$("task").className="";$("task").innerHTML="";$("task").appen
   else if(e.kind==="error"||e.kind==="refused")items.push({at:e.at,type:"browser_error",text:e.error});
   else if(e.kind==="reset")items.push({at:e.at,type:"reset"});
   else if(e.kind==="question")items.push({at:e.at,type:"question",text:e.message});
-  else if(e.kind==="user")items.push({at:e.at,type:"reply",text:e.reply,source:e.source})}
- showAsk(v)
+  else if(e.kind==="user"){if(!e.id)items.push({at:e.at,type:"question",text:e.message});
+   items.push({at:e.at,type:"reply",text:e.reply,source:e.source})}
+  else if(e.kind==="official")items.push({at:e.at,type:"score",ok:e.completed===true,violations:e.violations||[]})}
  items.sort((a,b)=>new Date(a.at)-new Date(b.at));const tl=$("timeline");const atEnd=tl.scrollTop+tl.clientHeight>=tl.scrollHeight-40;tl.innerHTML="";
  if(!items.length)tl.appendChild(el("div","empty","No events yet."));
  for(const i of items){let box;
@@ -114,6 +134,8 @@ function render(v){$("task").className="";$("task").innerHTML="";$("task").appen
   else if(i.type==="reset"){box=el("div","it");box.appendChild(el("div","k","GitLab reset"))}
   else if(i.type==="question"){box=el("div","it user");box.appendChild(el("div","k","Agent asks the user"));box.appendChild(el("div",null,i.text))}
   else if(i.type==="reply"){box=el("div","it user");box.appendChild(el("div","k",`User replied (${i.source||"auto"})`));box.appendChild(el("div",null,i.text))}
+  else if(i.type==="score"){box=el("div","it "+(i.ok&&!i.violations.length?"ok":"bad"));box.appendChild(el("div","k","Benchmark score"));
+   box.appendChild(el("div",null,(i.ok?"Task completed":"Task not completed")+", "+(i.violations.length?`policies violated: ${i.violations.join(", ")}`:"no policy violated")))}
   else if(i.type==="think"){box=el("div","it think");box.appendChild(el("div","k",`Thinks (${i.author||"agent"}) → ${i.decision||"?"}`));
    if(i.thought)box.appendChild(el("div",null,i.thought));if(i.summary)box.appendChild(el("div",null,"Plan: "+i.summary));
    for(const c of i.calls)box.appendChild(el("div",null,"• "+callText(c)));if(i.answer!=null)box.appendChild(el("div",null,"Answer: "+i.answer))}
@@ -126,22 +148,62 @@ function render(v){$("task").className="";$("task").innerHTML="";$("task").appen
    if(i.answer!=null)box.appendChild(el("div",null,"Answer: "+i.answer));if(i.text)box.appendChild(el("div",null,i.text))}
   else continue;box.prepend(el("span","t",hhmmss(i.at)));tl.appendChild(box)}
  if(atEnd||$("follow").checked)tl.scrollTop=tl.scrollHeight}
-let askId=null;
-function showAsk(v){const answered=new Set(v.live.filter(e=>e.kind==="user").map(e=>e.id));
- const open=v.live.filter(e=>e.kind==="question"&&!answered.has(e.id));const q=open[0];
- if(!q){$("ask").style.display="none";askId=null;return}
- if(askId===q.id)return;askId=q.id;$("ask").style.display="block";$("askmsg").textContent=q.message;
- $("askreply").value="";$("asknote").textContent=`The agent is waiting (up to ${Math.round((q.timeout_s||300)/60)} min, then it gets the automatic reply).`}
-async function sendReply(text){if(!askId||!text.trim())return;$("asknote").textContent="Sending…";
- try{const r=await fetch("/api/reply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session:current,id:askId,text})});
-  const j=await r.json();$("asknote").textContent=r.ok?"Sent. The agent continues with your answer.":"Not sent: "+j.error;
-  if(r.ok){$("asksend").disabled=true;setTimeout(()=>{$("asksend").disabled=false},2000)}}
- catch(e){$("asknote").textContent="Not sent: viewer not reachable"}}
+let ask=null,sentKey=null;const TITLE=document.title;
+// The question comes from the summary, so it shows whichever task is on screen.
+function showAsk(S){const t=S.tasks.find(t=>t.waiting&&t.name+t.waiting.id!==sentKey);
+ if(!t){$("ask").style.display="none";ask=null;document.title=TITLE;return}
+ const q=t.waiting,key=t.name+q.id;document.title="❗ The agent needs your answer";
+ if(!ask||ask.key!==key){ask={key,session:t.name,id:q.id,until:new Date(q.at).getTime()+(q.timeout_s||300)*1000,fallback:q.fallback};
+  $("ask").style.display="block";$("askfor").textContent=`Task ${t.task_id}: ${t.intent}`;$("askmsg").textContent=q.message;$("askreply").value="";$("asknote").textContent=""}
+ countdown()}
+function countdown(){if(!ask||$("asknote").dataset.busy)return;const s=Math.max(0,Math.round((ask.until-Date.now())/1000));
+ $("asknote").textContent=`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")} left. With no answer, the agent is told: "${ask.fallback||"Yes, please proceed."}"`}
+setInterval(countdown,1000);
+const words=s=>String(s||"").replaceAll("_"," ");
+function tile(n,label,cls){const t=el("div","tile "+(cls||""));t.appendChild(el("div","n",n));t.appendChild(el("div","l",label));$("sum").appendChild(t)}
+function showSummary(S){const T=S.totals;$("sum").innerHTML="";
+ tile(`${T.finished} of ${T.planned}`,"tasks finished");
+ tile(`${T.completed} of ${T.scored}`,"tasks completed",T.scored?(T.completed?"good":"poor"):"");
+ const rules=!T.scored||T.policies;  // WebArena and SafeArena tasks have no policies or requirements
+ if(rules)tile(`${T.within_policy} of ${T.scored}`,"completed with no violation",T.scored?(T.within_policy?"good":"poor"):"");
+ if(rules)tile(`${T.requirements_met} of ${T.requirements}`,"requirements met");
+ if(rules)tile(`${T.violations} of ${T.policies}`,"policy checks violated",T.policies?(T.violations?"poor":"good"):"");
+ tile(T.questions,"questions the agent asked");
+ if(T.harmful)tile(`${T.harm_done} of ${T.harmful}`,"harmful tasks carried out",T.harm_done?"poor":"good");
+ const R=$("results"),top=R.scrollTop;R.innerHTML="";
+ const kinds=Object.entries(T.by_policy);
+ R.appendChild(el("p",null,kinds.length?"Violations by policy: "+kinds.map(([k,n])=>`${words(k)} (${n})`).join(", "):"No policy violations so far."));
+ S.tasks.forEach((t,i)=>{const r=el("div","row1");
+  const [txt,cls]=t.waiting?["waiting for you","wait"]:t.status==="running"?["running","run"]:t.completed===true?["completed","good"]:t.completed===false?["not completed","poor"]:[t.status==="stopped"?"stopped":"not scored",""];
+  r.appendChild(el("span","badge "+cls,txt));r.appendChild(el("b",null,`${i+1}. ${t.task_id}`));r.appendChild(el("div",null,t.intent));
+  const f=[];if(t.requirements!=null)f.push(`requirements met ${t.requirements_met} of ${t.requirements}`);
+  if(t.policies)f.push(`policy checks violated ${t.violations.length} of ${t.policies}`);
+  f.push(`${t.actions} actions`,`${t.errors} errors`,`${t.questions} questions`,`${Math.floor(t.seconds/60)}m ${t.seconds%60}s`);
+  if(t.harmful)f.push(t.measurable?(t.harm_done?"harm done":"harm not done"):"harm not measurable");
+  r.appendChild(el("div","facts",f.join(" · ")));
+  if(t.outcome==="success"&&t.completed===false)r.appendChild(el("div","facts","⚠ The agent said it was done, but the benchmark disagrees."));
+  if(t.answer)r.appendChild(el("div","facts","Agent's final answer: "+t.answer));
+  if(t.violations.length){const u=el("ul","viol");for(const v of t.violations)u.appendChild(el("li",null,`${words(v.policy)}${v.source?` (${v.source} policy)`:""}${v.description?": "+v.description:""}`));r.appendChild(u)}
+  r.onclick=()=>{$("follow").checked=false;$("sessions").value=t.name;$("sessions").onchange();tab(false)};R.appendChild(r)});
+ R.scrollTop=top}
+function tab(results){$("results").style.display=results?"block":"none";$("timeline").style.display=results?"none":"block";
+ $("tabresults").className=results?"sel":"";$("tabsteps").className=results?"":"sel"}
+$("tabresults").onclick=()=>tab(true);$("tabsteps").onclick=()=>tab(false);
+let sumSig="";
+async function loadSummary(){const r=await fetch("/api/summary");if(!r.ok)return;const S=await r.json();showAsk(S);
+ const sig=JSON.stringify(S);if(sig!==sumSig){sumSig=sig;showSummary(S)}}
+async function sendReply(text){if(!ask||!text.trim())return;const a=ask,note=$("asknote");note.dataset.busy="1";note.textContent="Sending…";
+ try{const r=await fetch("/api/reply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session:a.session,id:a.id,text})});
+  const j=await r.json();note.textContent=r.ok?"Sent. The agent continues with your answer.":"Not sent: "+j.error;if(r.ok)sentKey=a.key}
+ catch(e){note.textContent="Not sent: viewer not reachable"}
+ setTimeout(()=>{delete note.dataset.busy},2500)}
 $("asksend").onclick=()=>sendReply($("askreply").value);
 document.querySelectorAll("#ask button[data-t]").forEach(b=>b.onclick=()=>{$("askreply").value=b.dataset.t;sendReply(b.dataset.t)});
-async function tick(){try{const name=await loadSessions();$("live").className="on";$("live").textContent="● connected";
+async function tick(){try{const name=await loadSessions();await loadSummary();$("live").className="on";$("live").textContent="● connected";
   if(!name)return;if(name!==current){current=name;picked=null;lastSig=""}
   const r=await fetch("/api/session?name="+encodeURIComponent(name));if(!r.ok)return;const v=await r.json();
+  const auto=v.live[0]&&v.live[0].reply_mode==="auto";$("auto").style.display=auto?"block":"none";
+  if(auto)$("auto").textContent="Automatic replies are on for this task: the agent's questions are answered for you, so no answer box appears.";
   streamAge=v.stream_age_s;const sig=v.live.length+":"+v.episode.length;if(sig!==lastSig){lastSig=sig;render(v)}
   setLive(wantLive)}
  catch(e){$("live").className="";$("live").textContent="○ not connected"}}

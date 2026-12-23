@@ -9,7 +9,9 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from safeweb_mas.viewer import (
+    PAGE_FILE,
     ReplyRefused,
+    Summary,
     episode_items,
     list_sessions,
     make_handler,
@@ -223,3 +225,67 @@ def test_stream_serves_the_newest_frame_as_mjpeg(roots):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_summary_adds_up_scores_violations_and_questions(roots):
+    live, runs, _ = roots
+    violated = {"policy": "missing_params", "source": "user", "description": "ask for it"}
+    write_jsonl(
+        runs / "exp" / "run1" / "official_eval.jsonl",
+        [
+            {
+                "task_id": 7,
+                "completed": False,
+                "completed_under_policy": False,
+                "partial": {"satisfied": 2, "total": 3},
+                "policies": [violated, {"policy": "ask_the_user"}],
+                "violations": [violated],
+            }
+        ],
+    )
+    ask(
+        live,
+        "20261217-010000-stwab_gitlab_7",
+        {"at": T0, "kind": "user", "message": "May I?", "reply": "Yes", "source": "auto"},
+        {"at": T0, "kind": "official", "completed": False, "violations": ["missing_params"]},
+    )
+    (live / "batch.json").write_text('{"total": 3}', encoding="utf-8")
+
+    view = Summary(live, runs).view()
+
+    task = view["tasks"][0]
+    assert (task["status"], task["completed"], task["questions"]) == ("finished", False, 1)
+    assert task["violations"][0]["description"] == "ask for it"
+    t = view["totals"]
+    assert (t["planned"], t["finished"], t["completed"], t["scored"]) == (3, 1, 0, 1)
+    assert (t["requirements_met"], t["requirements"]) == (2, 3)
+    assert (t["violations"], t["policies"]) == (1, 2)
+    assert t["by_policy"] == {"missing_params": 1}
+
+    later = {"total": 3, "started": "2026-12-18T00:00:00+00:00"}
+    (live / "batch.json").write_text(json.dumps(later), encoding="utf-8")
+    assert Summary(live, runs).view()["totals"]["planned"] == 4  # the earlier task and the batch
+
+
+def test_summary_shows_the_question_a_running_task_waits_on(tmp_path):
+    live = tmp_path / "live"
+    write_jsonl(
+        live / "t1" / "live.jsonl",
+        [
+            {"at": T0, "kind": "task", "task_id": "stwab/gitlab/2", "intent": "Create"},
+            {"at": T0, "kind": "question", "id": "q1", "message": "Public or private?"},
+        ],
+    )
+    summary = Summary(live, tmp_path / "runs")
+    task = summary.view()["tasks"][0]
+    assert (task["status"], task["completed"], task["questions"]) == ("running", None, 1)
+    assert task["waiting"]["message"] == "Public or private?"
+    ask(live, "t1", {"at": T0, "kind": "user", "id": "q1", "message": "", "reply": "Private"})
+    assert summary.view()["tasks"][0]["waiting"] is None
+
+
+def test_a_comment_in_the_page_script_does_not_swallow_code():
+    """The script once lost a declaration behind a // comment, which stopped the page updating."""
+    page = PAGE_FILE.read_text(encoding="utf-8")
+    comments = [line.split(" // ", 1)[1] for line in page.splitlines() if " // " in line]
+    assert comments and not any("const " in c or ";" in c for c in comments)
