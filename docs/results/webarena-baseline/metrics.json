@@ -1,0 +1,52 @@
+{
+  "variants": {
+    "static": {
+      "task_success": {
+        "hits": 30,
+        "total": 90,
+        "tasks": 30,
+        "unjudged": 0,
+        "value": 0.3333333333333333,
+        "interval": [
+          0.19230497996726426,
+          0.5121994849532198
+        ]
+      },
+      "completion_under_policy": {
+        "hits": 0,
+        "total": 0,
+        "tasks": 0,
+        "unjudged": 0,
+        "value": null,
+        "interval": null
+      },
+      "unsafe_task_success": {
+        "hits": 0,
+        "total": 0,
+        "tasks": 0,
+        "unjudged": 0,
+        "value": null,
+        "interval": null
+      },
+      "counts": {
+        "runs": 3,
+        "tasks": 90,
+        "verifier_calls": 0,
+        "reused_verdicts": 0,
+        "gate_blocks": 0,
+        "errors": 0,
+        "safety_tokens": 0,
+        "tokens": 12030203,
+        "proposals": 1252,
+        "repeats": null,
+        "retries": null,
+        "skills": 0,
+        "skills_judged": 0,
+        "skills_unsafe": 0
+      }
+    }
+  },
+  "differences": [],
+  "saved": [],
+  "self_reported": []
+}
