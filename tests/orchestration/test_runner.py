@@ -33,7 +33,11 @@ def test_config_file_run(tmp_path):
     (run_dir,) = (tmp_path / "dev-smoke").iterdir()
     cfg = yaml.safe_load((run_dir / "config.resolved.yaml").read_text())
     assert cfg["resolved"] and cfg["seed"] == 7 and len(cfg["tasks"]["ids"]) == 4
-    assert cfg["derived"]["task_selection"] == {"benchmark": "dev", "shuffle": False}
+    assert cfg["derived"]["task_selection"] == {
+        "benchmark": "dev",
+        "shuffle": False,
+        "offset": 0,
+    }
 
 
 def test_resolved_config_records_condition_and_agents(tmp_path):

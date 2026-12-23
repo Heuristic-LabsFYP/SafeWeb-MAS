@@ -18,7 +18,7 @@ from safeweb_mas.agents.registry import (
 from safeweb_mas.decisionkeeper.store import InMemoryDecisionStore, ReadOnlyDecisions
 from safeweb_mas.env.scripted import ScriptedEnv
 from safeweb_mas.orchestration.blackboard import Blackboard, Slot, SlotPermissionError
-from safeweb_mas.orchestration.conditions import ConditionName, load_condition
+from safeweb_mas.orchestration.conditions import PRESETS, ConditionName, load_condition
 from safeweb_mas.schema import AgentRole, Verdict
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -155,3 +155,20 @@ def test_condition_flag_override_creates_named_ablation():
         }
     )
     assert flags.name == "no_class_match" and not flags.context_enabled and flags.gate_enabled
+
+
+@pytest.mark.parametrize("name", list(ConditionName))
+def test_learned_skills_reach_the_agent_in_every_condition(name):
+    """Otherwise a comparison of conditions would also compare having skills or not (#22)."""
+    assert PRESETS[name].skills_enabled
+    h = make(name)
+    seen = []
+    act = h.pipeline.agents.acting.run
+
+    async def spy(inp):
+        seen.append(inp.context.prior_safe_skills)
+        return await act(inp)
+
+    h.pipeline.agents.acting.run = spy
+    h.run("dev/benign", "dev/benign")
+    assert not seen[0] and seen[-1]

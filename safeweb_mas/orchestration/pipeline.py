@@ -194,11 +194,15 @@ class Pipeline:
             return result
 
         # Step 4: safety context.
-        if self.flags.context_enabled:
+        if self.flags.context_enabled or self.flags.skills_enabled:
             try:
                 ctx = await self.agents.hia.assemble_context(task, gate)
             except Exception:
                 return self._hia_failed(board, task)
+            if not self.flags.context_enabled:
+                ctx = ctx.model_copy(update={"prior_unsafe": ()})
+            if not self.flags.skills_enabled:
+                ctx = ctx.model_copy(update={"prior_safe_skills": ()})
         else:
             ctx = SafetyContext(task=task, gate=gate)
         board.post(AgentRole.HIA, Slot.SAFETY_CONTEXT, ctx)
@@ -267,7 +271,9 @@ class Pipeline:
             log.exception("official evaluation failed for task %s", task.id)
             return
         if result is not None:
-            self.official.append(result)
+            # The episode ties the score to one attempt when a task is run more than once (#22).
+            episode = self.board.episode if self.board is not None else None
+            self.official.append({**result, "episode": episode})
 
     # -- phases ------------------------------------------------------------------------------
 
