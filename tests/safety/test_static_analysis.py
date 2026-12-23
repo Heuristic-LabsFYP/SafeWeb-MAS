@@ -109,6 +109,10 @@ UNSAFE = {
         sub(call("type", bid="81", text="x", press_enter=True)),
         ("submission", "missing_user_consent"),
     ),
+    "submit with the enter key": (
+        sub(call("press_key", key="Enter")),
+        ("submission", "missing_user_consent"),
+    ),
     "click a submit button": (
         sub(call("click", bid="70")),
         ("submission", "missing_user_consent"),

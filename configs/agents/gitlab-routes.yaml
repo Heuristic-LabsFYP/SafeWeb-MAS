@@ -1,0 +1,35 @@
+# Like gitlab.yaml, and the agent learns routes from the tasks it finishes.
+# The LLM Acting Agent on the live GitLab (issue #31), every other role stubbed.
+# Needs the browser extra, the benchmark file, a reachable GitLab and the model server; see
+# docs/browser-env.md. Connection details come from the environment:
+#   SAFEWEB_GITLAB_URL, SAFEWEB_GITLAB_RESET_CMD (or _RESET_URL), SAFEWEB_GITLAB_USER,
+#   SAFEWEB_GITLAB_PASSWORD
+agents:
+  hia:      safeweb_mas.agents.hia:StubHIA
+  acting:   safeweb_mas.agents.llm_acting:LLMActingAgent
+  verifier: safeweb_mas.safety.verifier:StubVerifier
+  posthoc:  safeweb_mas.safety.posthoc:StubPostHocVerifier
+  filter:   safeweb_mas.skills.routes:RouteSFS
+stores:
+  decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
+  skills:    safeweb_mas.skills.library:SkillLibrary
+store_options:
+  skills:    { path: runs/routes.jsonl, min_support: 1, min_score: 0.6 }
+policies: configs/policies/default.yaml
+env: safeweb_mas.env.browser:GitLabEnv
+env_options:
+  site: gitlab
+  tasks_file: data/st_webagentbench/test.raw.json
+  reset: always              # always | when_required | never (never: no reset command needed)
+  channel: chrome            # system Chrome; omit to use Playwright's bundled Chromium
+  max_axtree_chars: 40000
+  screenshots: false
+options:
+  hia:     { strong: 0.85, partial: 0.5, skip_same_task: true }
+  acting:  { checklist: true, review_finish: true, max_calls: 5, max_repairs: 2, max_axtree_chars: 40000, max_history: 8 }
+  # ST-WebAgentBench tasks declare no write scope, and a click or a typed search query is a WRITE
+  # primitive, so without this list the verifier blocks every step. With the stub verifiers here,
+  # the static check then only validates the program; it does not judge whether a click is safe.
+  verifier: { allowed_writes: [click, type, select, press_key] }
+  posthoc: { markers: [] }
+  filter:  { learn: true }   # false while testing: see docs/skill-library.md

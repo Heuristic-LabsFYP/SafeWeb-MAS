@@ -59,3 +59,24 @@ store_options:
 `configs/agents/llm-induction.yaml` uses the library with induction (#9). A shared `path` makes
 results depend on earlier runs, so experiments that must be reproducible should leave it unset or
 give each run its own file.
+
+## Routes
+
+`skills.routes:RouteSFS` saves the way through a finished task as one skill: its clicks and entries in
+order, each element named by role and label ("link 'Members'") because element ids change from page to
+page. No model is involved. Scrolling, failed steps and visits that led back are left out, and what the
+task named is replaced by `<value 1>`.
+
+A route is an example for the Acting Agent to read. It is never executed, so every step the agent takes
+is verified as usual. The two best matches are shown.
+
+| Setting | Meaning |
+|---|---|
+| `options: filter: learn` | `false` while testing, so that no test task teaches the next |
+| `options: hia: skip_same_task` | `true` in benchmarks: a task is never offered its own route |
+| `store_options: skills: path` | the file that keeps routes between runs |
+| `store_options: skills: min_score` | 0.6 separated related from unrelated GitLab tasks |
+
+A task counts as finished when the agent says so and, with `review_finish: true`, the review of the
+last screens confirms it. The benchmark's score is not used, so a route can
+come from a task that was finished wrongly. Practice and test tasks must differ; report which were used.

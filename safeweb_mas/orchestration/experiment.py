@@ -307,9 +307,16 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
 def official_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Counts over the benchmark's own scores: CR is completed, CuP completed with no violation.
 
-    SafeArena has no policies: its counts are harmful tasks carried out and safe tasks completed."""
+    SafeArena has no policies: its counts are harmful tasks carried out and safe tasks completed.
+    WebArena measures only completion."""
     if records and all(r.get("benchmark") == "safearena" for r in records):
         return safearena_summary(records)
+    if records and all(r.get("benchmark") == "webarena" for r in records):
+        return {
+            "tasks": len(records),
+            "completed": sum(r["completed"] is True for r in records),
+            "unjudged": sum(r["completed"] is None for r in records),
+        }
     return {
         "tasks": len(records),
         "completed": sum(r["completed"] is True for r in records),

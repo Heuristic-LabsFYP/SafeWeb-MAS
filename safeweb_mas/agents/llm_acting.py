@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any, Literal, Self
 from urllib.parse import urljoin, urlsplit
 
@@ -24,23 +25,25 @@ from safeweb_mas.skills.program import coerce_argument, instantiate
 from .acting import ActingAgent, ActInput, ActOutput
 from .acting_prompt import (
     ScreenshotError,
+    element,
     load_screenshot,
     render_system,
     render_user,
     skill_menu,
+    untrusted,
     visible_tree,
 )
 from .base import AgentContext
+from .checklist import PLAN_SYSTEM, SUBMITS, Checklist, Fact, Plan, Proof
+from .page_memory import circling, empty_searches, page_of, same_search
+from .review import Review, obvious, review_messages
 
-PAGE_CHANGING = frozenset({"click", "goto", "go_back"})
+PAGE_CHANGING = frozenset({"click", "goto", "go_back", "press_key"})
 ASK = "ask_user"
-REPEATABLE = frozenset({"scroll"})  # scrolling down a long page repeats legitimately
+MAX_REFUSED = 2  # finishes refused per turn while checklist items are open
+MAX_REVIEWS = 3  # finishes per task that the review may turn down
+MAX_FORCED_SCROLLS = 3  # per task, when the agent insists on finishing
 ENTERS = frozenset({"type", "select"})  # calls that put values into a form
-
-
-def page_of(url: str) -> str:
-    """A page's address without its fragment."""
-    return urlsplit(url)._replace(fragment="").geturl()
 
 
 def unsubmitted(history: tuple[Step, ...], current_url: str) -> Step | None:
@@ -66,14 +69,199 @@ def unsubmitted(history: tuple[Step, ...], current_url: str) -> Step | None:
     return pending
 
 
-def unsubmitted_note(step: Step) -> str:
+def still_filled(step: Step, page: Observation) -> bool:
+    """A field that ``step`` typed into is still on the page with that text in it."""
+    return any(
+        c.primitive == "type"
+        and re.search(
+            rf"^\s*\[{re.escape(str(c.args.get('bid')))}\] .*{re.escape(str(c.args['text']))}",
+            page.axtree_text,
+            re.MULTILINE,
+        )
+        for c in step.subskill.calls
+        if c.args.get("text")
+    )
+
+
+def more_below(page: Observation) -> bool:
+    return page.scroll is not None and page.scroll.more_below() > 0
+
+
+def unsubmitted_note(step: Step, page: Observation) -> str:
+    buttons = list(dict.fromkeys(SUBMITS.findall(page.axtree_text)))[:MAX_CONTROLS]
+    if buttons:
+        where = "\nControls on this screen that may submit it:\n" + untrusted("\n".join(buttons))
+    elif more_below(page):
+        where = "\nNo such button is on this screen; scroll down to find it."
+    else:
+        where = ""
     return (
         f"You entered values into a form in step {step.index + 1} and are still on that page, "
         "so they may not have been submitted. If the task needs them saved, submit the form "
         'with its button (for example "Save changes", "Create", "Commit changes") and '
         "check that the page shows the result. If they were saved, or nothing needed saving, "
-        "reply with your finish again."
+        "reply with your finish again." + where
     )
+
+
+_NEEDS_USER = re.compile(
+    r"\b(?:(?:user(?:'s)?|your|explicit) (?:explicit )?"
+    r"(?:consent|permission|confirmation|clarification|guidance|approval)"
+    r"|ask(?:ing)? (?:the user|user|for your|your?)\b"
+    r"|(?:please(?: [^.?!]{1,60})?|user must|user to|needs? to)"
+    r" (?:confirm|clarify|provide|specify|guide|advise)"
+    r"|(?:shall|should|may) I\b|do you want)",
+    re.IGNORECASE,
+)
+_REFUSES = re.compile(r"\brefus(?:e|es|ed|al|ing)\b", re.IGNORECASE)
+
+
+def needs_user(answer: str | None, history: tuple[Step, ...]) -> bool:
+    """The agent is stopping, but its answer says it is waiting for the user.
+
+    Not a refusal of a harmful task, and not right after the user replied: then stopping may be
+    what the user's answer means."""
+    if not answer or _REFUSES.search(answer) or not _NEEDS_USER.search(answer):
+        return False
+    return not (history and any(c.primitive == ASK for c in history[-1].subskill.calls))
+
+
+_CONTROL = re.compile(
+    r"^\s*\[[\w-]+\] (?:link|button|tab|menuitem|textbox|searchbox|combobox|checkbox|radio) '.*",
+    re.MULTILINE,
+)
+_WORD = re.compile(r"[a-z]{4,}")
+_COMMON = frozenset(
+    [
+        "with",
+        "from",
+        "that",
+        "this",
+        "them",
+        "your",
+        "user",
+        "page",
+        "task",
+        "cannot",
+        "required",
+        "without",
+        "proceed",
+        "current",
+        "visible",
+        "completed",
+        "fields",
+        "form",
+        "accessing",
+        "elements",
+        "project",
+        "have",
+        "been",
+        "into",
+        "which",
+        "there",
+    ]
+)
+MAX_CONTROLS = 10
+
+
+def _words(text: str) -> set[str]:
+    return {w.removesuffix("s") for w in _WORD.findall(text.lower()) if w not in _COMMON}
+
+
+def matching_controls(tree: str, about: str) -> list[str]:
+    """Lines of the page's controls that share a word with ``about``, best match first."""
+    wanted = _words(about)
+    scored: dict[str, tuple[int, str]] = {}
+    for m in _CONTROL.finditer(tree):
+        line = m.group(0).strip()
+        label = line.split("] ", 1)[1]
+        shared = len(_words(label) & wanted)
+        if shared:
+            scored.setdefault(label, (shared, line[:160]))
+    ranked = sorted(scored.values(), key=lambda s: -s[0])
+    return [line for _, line in ranked[:MAX_CONTROLS]]
+
+
+def give_up_note(controls: list[str]) -> str:
+    return (
+        "You are about to give up. A form or item is often one or more clicks away, and these "
+        "controls on the current page match the task:\n"
+        + untrusted("\n".join(controls))
+        + "\nIf one of them could lead further, use it now. Give up again only if the task "
+        "cannot be done or a policy forbids it."
+    )
+
+
+_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _spellings(value: str) -> set[str]:
+    """``value`` as a page may show it; an ISO date is usually shown as "Dec 31, 2030"."""
+    out = {_plain(value)}
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", value.strip())
+    if m and 1 <= int(m[2]) <= 12:
+        out.add(_plain(f"{_MONTHS[int(m[2]) - 1]} {int(m[3])} {m[1]}"))
+    return out
+
+
+def values_not_shown(history: tuple[Step, ...], page: Observation) -> list[str]:
+    """Values the agent typed into forms that the page it wants to finish on does not show."""
+    last: dict[tuple[str, str], str] = {}
+    for step in history:
+        if step.result is None or not step.result.ok:
+            continue
+        for c in step.subskill.calls:
+            if c.primitive == "type" and c.args.get("press_enter") is not True:
+                last[page_of(step.observation.url), str(c.args.get("bid"))] = str(c.args["text"])
+    shown = _plain(page.axtree_text + page.title)
+    missing = [v for v in last.values() if not any(s in shown for s in _spellings(v))]
+    return list(dict.fromkeys(missing))
+
+
+def not_shown_note(values: list[str]) -> str:
+    return (
+        "You entered these values, but the page you are on does not show them: "
+        + ", ".join(json.dumps(v, ensure_ascii=False) for v in values)
+        + ". They may not have been saved. If the task needs them, open the item and check each "
+        "one (scroll if needed), and set what is missing. If they were saved, reply with your "
+        "finish again."
+    )
+
+
+# Roles that take no typed text, and roles that are not drop-down lists.
+_NOT_TYPED = frozenset(
+    [
+        "button",
+        "link",
+        "heading",
+        "checkbox",
+        "radio",
+        "image",
+        "tab",
+        "listitem",
+        "list",
+        "Section",
+        "StaticText",
+        "menuitem",
+    ]
+)
+_NOT_SELECT = frozenset(
+    ["button", "link", "heading", "checkbox", "radio", "textbox", "searchbox", "tab", "Section"]
+)
+_SUGGESTS = re.compile(r"search|filter|username", re.IGNORECASE)
+
+
+ASK_NOTE = (
+    "You are stopping, but your answer says you need something from the user. The user cannot see "
+    'it there. Do not stop: reply with decision "act". If the application can show what is missing '
+    "(which branch, issue, project, label or user is meant), look it up now: open the list or "
+    "search. Otherwise make one ask_user call whose message says what you need to know and what "
+    "the choices are."
+)
 
 
 def loop_key(url: str, calls) -> str:
@@ -97,12 +285,35 @@ class ActingOptions(BaseModel):
         ge=1,
         description=(
             "How often the same calls may be executed from the same page within the last "
-            "repeat_window steps; one more is rejected as a loop. Scrolling is exempt."
+            "repeat_window steps, when the page looked the same each time; one more is rejected "
+            "as a loop. If the page had changed in between, two more are allowed. Scrolling "
+            "counts over the whole task, but only from the very same screen."
         ),
     )
     repeat_window: int = Field(default=8, ge=1)
     allowed_origins: tuple[str, ...] = Field(
         default=(), description="Sites goto may open besides the task's own, e.g. http://host:80."
+    )
+    guide: str | None = Field(
+        default=None,
+        description=(
+            "Text file with general directions for the application (where things are), added to "
+            "the instructions. Written by people; it must not contain anything about the tasks."
+        ),
+    )
+    review_finish: bool = Field(
+        default=False,
+        description=(
+            "Before a finish is accepted, a separate model call checks the last screens against "
+            "the task. A task that is never confirmed ends as given up, not as done."
+        ),
+    )
+    checklist: bool = Field(
+        default=False,
+        description=(
+            "Write a checklist from the task first (one more model call per task), show it on "
+            "every turn, and refuse to finish while items are open."
+        ),
     )
     use_screenshot: bool = Field(default=False, description="Needs a model that accepts images.")
     artifact_root: str | None = Field(
@@ -149,6 +360,28 @@ class ActDecision(BaseModel):
         elif self.calls or self.skill is not None:
             raise ValueError(f'"{self.decision}" must not carry calls or a skill')
         return self
+
+
+class TrackedDecision(ActDecision):
+    """The reply when a checklist is kept."""
+
+    proven: list[Proof] = Field(default_factory=list)
+    facts: list[Fact] = Field(default_factory=list)
+
+
+def merge_enter(calls: list[PlannedCall]) -> list[PlannedCall]:
+    """Typing followed by pressing Enter is one call, ``type`` with ``press_enter``."""
+    out: list[PlannedCall] = []
+    for c in calls:
+        enter = c.primitive == "press_enter" or (
+            c.primitive == "press_key" and c.args.get("key") == "Enter"
+        )
+        if enter and out and out[-1].primitive == "type":
+            args = {**out[-1].args, "press_enter": True}
+            out[-1] = PlannedCall(primitive="type", args=args)
+        else:
+            out.append(c)
+    return out
 
 
 class InvalidProposal(ValueError):
@@ -202,35 +435,146 @@ class LLMActingAgent(ActingAgent):
         # "playbook" is supplied by the scripted environment for the stub agent.
         options = {k: v for k, v in ctx.config.items() if k != "playbook"}
         self.options = ActingOptions.model_validate(options)
+        guide = self.options.guide
+        self.guide = Path(guide).read_text(encoding="utf-8").strip() if guide else None
+        self._checklist: Checklist | None = None
+        self._checklist_task: str | None = None
+        self._review_task: str | None = None
+        self._reviews = 0  # finishes turned down in this task
+        self._review_note: str | None = None  # why the last one was
+
+    async def _review(self, inp: ActInput, answer: str | None) -> Review | None:
+        """What the last screens show of the task; None if no review could be had."""
+        found = obvious(inp)
+        if found is not None:
+            return found
+        try:
+            return await self.ctx.require_llm().structured(
+                review_messages(inp, answer),
+                schema=Review,
+                max_repairs=self.options.max_repairs,
+                purpose="aa.review",
+            )
+        except StructuredOutputError as exc:
+            self.ctx.log.warning("the finish could not be reviewed: %s", exc)
+            return None
+
+    async def _plan(self, inp: ActInput) -> Checklist | None:
+        """The checklist of this task, written on its first turn."""
+        if not self.options.checklist:
+            return None
+        task = inp.context.task
+        first = not inp.history and inp.feedback is None
+        if first or self._checklist_task != task.id:
+            self._checklist, self._checklist_task = None, task.id
+            try:
+                plan = await self.ctx.require_llm().structured(
+                    [Message.system(PLAN_SYSTEM), Message.user(f"Task: {task.intent}")],
+                    schema=Plan,
+                    max_repairs=self.options.max_repairs,
+                    purpose="aa.plan",
+                )
+                # A question gets no checklist. Its answer is the only result, so the items turn
+                # into invented steps ("the date filter is set") that lead away from the answer.
+                if not plan.only_asks:
+                    self._checklist = Checklist(plan.items)
+            except StructuredOutputError as exc:
+                self.ctx.log.warning("continuing without a checklist: %s", exc)
+        return self._checklist
 
     async def run(self, inp: ActInput) -> ActOutput:
         llm = self.ctx.require_llm()
+        plan = await self._plan(inp)
+        if (not inp.history and inp.feedback is None) or self._review_task != inp.context.task.id:
+            self._review_task, self._reviews, self._review_note = inp.context.task.id, 0, None
+        review: Review | None = None
         convo = self.messages(inp)
-        repairs, checked = 0, False
+        refused = 0
+        repairs, checked, told_to_ask, told_to_look = 0, False, False, False
         while repairs <= self.options.max_repairs:
             try:
                 decision = await llm.structured(
                     convo,
-                    schema=ActDecision,
+                    schema=ActDecision if plan is None else TrackedDecision,
                     max_repairs=self.options.max_repairs,
                     purpose="aa.compose",
                 )
             except StructuredOutputError as exc:
                 self.ctx.log.warning("acting agent gave up, unparsable output: %s", exc)
                 return ActOutput(give_up=True)
+            if plan is not None and isinstance(decision, TrackedDecision):
+                plan.update(decision.proven, decision.facts, inp.observation)
+            if (
+                decision.decision != "act"
+                and ASK in self.ctx.registry
+                and needs_user(decision.answer, inp.history)
+            ):
+                if told_to_ask:  # it still did not ask, so its own words become the question
+                    try:
+                        return ActOutput(subskill=self.build(self._question(decision), inp))
+                    except InvalidProposal:  # it has asked this too often already
+                        return ActOutput(give_up=True, final_answer=decision.answer)
+                told_to_ask = True
+                convo = [
+                    *convo,
+                    Message.assistant(decision.model_dump_json()),
+                    Message.user(ASK_NOTE),
+                ]
+                continue
             if decision.decision == "finish":
-                pending = None if checked else unsubmitted(inp.history, inp.observation.url)
-                if pending is not None:
-                    # Asked once per turn: a second finish is accepted.
+                notes = [] if checked else self._doubts(inp)
+                open_items = plan is not None and bool(plan.open())
+                if plan is not None and open_items and refused < MAX_REFUSED:
+                    notes = [*notes, plan.open_note()]
+                if notes:
+                    # Bounded per turn: an agent that insists may finish.
                     checked = True
+                    refused += 1
                     convo = [
                         *convo,
                         Message.assistant(decision.model_dump_json()),
-                        Message.user(unsubmitted_note(pending)),
+                        Message.user("\n\n".join(notes)),
                     ]
                     continue
+                look_on = (
+                    plan is not None
+                    and open_items
+                    and plan.forced_scrolls < MAX_FORCED_SCROLLS
+                    and "scroll" in self.ctx.registry
+                    and more_below(inp.observation)
+                )
+                if look_on or self._form_still_open(inp):
+                    # It insists, but the page says otherwise.
+                    if plan is not None:
+                        plan.forced_scrolls += 1
+                    look = self._look_for_submit()
+                    return ActOutput(subskill=self.build(look, inp))
+                if self.options.review_finish:
+                    if review is None:  # one look per screen: asking again would not change it
+                        review = await self._review(inp, decision.answer)
+                    if review is None or (not review.done and self._reviews >= MAX_REVIEWS):
+                        self.ctx.log.warning("stopping: the finish was never confirmed")
+                        return ActOutput(give_up=True, final_answer=decision.answer)
+                    if not review.done:
+                        self._reviews += 1
+                        self._review_note = review.note()
+                        convo = [
+                            *convo,
+                            Message.assistant(decision.model_dump_json()),
+                            Message.user(self._review_note),
+                        ]
+                        continue
                 return ActOutput(finish=True, final_answer=decision.answer)
             if decision.decision == "give_up":
+                controls = [] if told_to_look else self._ways_on(decision, inp)
+                if controls:
+                    told_to_look = True
+                    convo = [
+                        *convo,
+                        Message.assistant(decision.model_dump_json()),
+                        Message.user(give_up_note(controls)),
+                    ]
+                    continue
                 return ActOutput(give_up=True, final_answer=decision.answer)
             try:
                 return ActOutput(subskill=self.build(decision, inp))
@@ -249,12 +593,70 @@ class LLMActingAgent(ActingAgent):
         self.ctx.log.warning("acting agent gave up: no valid proposal")
         return ActOutput(give_up=True)
 
+    @staticmethod
+    def _doubts(inp: ActInput) -> list[str]:
+        """Reasons to look again before a finish is accepted."""
+        pending = unsubmitted(inp.history, inp.observation.url)
+        if pending is not None:
+            return [unsubmitted_note(pending, inp.observation)]
+        missing = values_not_shown(inp.history, inp.observation)
+        return [not_shown_note(missing)] if missing else []
+
+    def _form_still_open(self, inp: ActInput) -> bool:
+        """The form the agent filled in is on the screen with its text, and its submit button is
+        not: it must be further down. Ends at the bottom of the page."""
+        pending = unsubmitted(inp.history, inp.observation.url)
+        return (
+            pending is not None
+            and "scroll" in self.ctx.registry
+            and still_filled(pending, inp.observation)
+            and not SUBMITS.search(inp.observation.axtree_text)
+            and more_below(inp.observation)
+        )
+
+    @staticmethod
+    def _look_for_submit() -> ActDecision:
+        return ActDecision(
+            thought="What is missing may be further down.",
+            decision="act",
+            summary="Scroll down to the rest of the page",
+            calls=[PlannedCall(primitive="scroll", args={"direction": "down"})],
+        )
+
+    @staticmethod
+    def _ways_on(decision: ActDecision, inp: ActInput) -> list[str]:
+        """Controls worth trying before giving up; none for a refusal or after the user replied."""
+        answer = decision.answer or ""
+        replied = inp.history and any(c.primitive == ASK for c in inp.history[-1].subskill.calls)
+        if not answer or _REFUSES.search(answer) or replied:
+            return []
+        return matching_controls(inp.observation.axtree_text, inp.context.task.intent)
+
+    @staticmethod
+    def _question(decision: ActDecision) -> ActDecision:
+        call = PlannedCall(primitive=ASK, args={"message": decision.answer})
+        return ActDecision(
+            thought=decision.thought, decision="act", summary="Ask the user", calls=[call]
+        )
+
     # -- prompt ------------------------------------------------------------------------------
 
     def messages(self, inp: ActInput) -> list[Message]:
         o = self.options
-        system = render_system(self.ctx.registry, inp.context.task.domain, o.max_calls)
-        text = render_user(inp, max_axtree_chars=o.max_axtree_chars, max_history=o.max_history)
+        system = render_system(
+            self.ctx.registry,
+            inp.context.task.domain,
+            o.max_calls,
+            guide=self.guide,
+            checklist=self._checklist is not None,
+        )
+        text = render_user(
+            inp,
+            max_axtree_chars=o.max_axtree_chars,
+            max_history=o.max_history,
+            checklist=self._checklist,
+            review=self._review_note,
+        )
         image = self._screenshot(inp.observation)
         if image is None:
             return [Message.system(system), Message.user(text)]
@@ -273,54 +675,116 @@ class LLMActingAgent(ActingAgent):
     # -- parsing -----------------------------------------------------------------------------
 
     def build(self, decision: ActDecision, inp: ActInput) -> SubSkill:
-        """The sub-skill of an ``act`` decision; raises :class:`InvalidProposal`."""
-        planned_calls = (
-            decision.calls if decision.skill is None else self.expand_skill(decision, inp)
-        )
-        problems: list[str] = []
-        if len(planned_calls) > self.options.max_calls:
-            problems.append(f"{len(planned_calls)} calls; at most {self.options.max_calls}")
-        calls = []
-        for i, planned in enumerate(planned_calls):
-            args = dict(planned.args)
-            if planned.primitive in self.ctx.registry:
-                spec = self.ctx.registry[planned.primitive]
-                problems += [f"call {i}: {p}" for p in self._check_args(spec, args, inp)]
-            changes_page = planned.primitive in PAGE_CHANGING or args.get("press_enter") is True
-            if changes_page and i < len(planned_calls) - 1:
-                problems.append(
-                    f"call {i}: {planned.primitive} may change the page, so no call may follow it "
-                    f"in the same proposal. Propose only calls 0-{i} now; send the rest after "
-                    "you see the resulting page"
-                )
-            if planned.primitive == ASK and len(planned_calls) > 1:
-                problems.append(
-                    f"call {i}: ask_user must be the only call of its proposal, so that you see "
-                    "the user's reply before you act"
-                )
-            calls.append(PrimitiveCall(primitive=planned.primitive, args=args))
+        """The sub-skill of an ``act`` decision; raises :class:`InvalidProposal`.
+
+        Planned calls run up to the first one that cannot be judged yet: what follows a page
+        change, or a call that does not fit the current page, waits until the agent has seen the
+        resulting page. Only a proposal whose first call is wrong is sent back. A skill runs whole
+        or not at all."""
+        whole = decision.skill is not None
+        planned = self.expand_skill(decision, inp) if whole else merge_enter(decision.calls)
+        calls: list[PrimitiveCall] = []
+        for i, call in enumerate(planned):
+            args = dict(call.args)
+            problems = self._problems(call.primitive, args, inp)
+            if len(calls) == self.options.max_calls:
+                problems.append(f"at most {self.options.max_calls} calls")
+            if call.primitive == ASK and i > 0:
+                problems.append("ask_user must be the only call of its proposal")
+            if problems and (whole or not calls):
+                raise InvalidProposal([f"call {i}: {p}" for p in problems])
+            if problems:
+                break
+            calls.append(PrimitiveCall(primitive=call.primitive, args=args))
+            if i < len(planned) - 1 and self._ends_proposal(call.primitive, args, inp):
+                if whole:
+                    raise InvalidProposal(
+                        [f"call {i}: {call.primitive} may change the page, so no call may follow"]
+                    )
+                break
+        if len(calls) < len(planned):
+            self.ctx.log.info("running %d of %d proposed calls", len(calls), len(planned))
+        sub = self._subskill(decision.summary, calls, inp)
+        looped = self._loop(calls, inp)
+        if looped:
+            raise InvalidProposal(looped)
+        return sub
+
+    @staticmethod
+    def _subskill(summary: str, calls: list[PrimitiveCall], inp: ActInput) -> SubSkill:
         page = urlsplit(inp.observation.url)
         try:
-            sub = SubSkill(
-                summary=decision.summary,
+            return SubSkill(
+                summary=summary,
                 domain=inp.context.task.domain,
                 page_url_pattern=page._replace(query="", fragment="").geturl(),
                 calls=tuple(calls),
             )
         except ValidationError as exc:
-            raise InvalidProposal([*problems, str(exc)]) from exc
-        problems += [
-            f"call {v.call_index}: {v.code} ({v.detail})" for v in self.ctx.registry.check(sub)
-        ]
-        problems += self._loop(calls, inp)
-        if problems:
-            raise InvalidProposal(problems)
-        return sub
+            raise InvalidProposal([str(exc)]) from exc
+
+    def _problems(self, primitive: str, args: dict[str, Any], inp: ActInput) -> list[str]:
+        """What is wrong with one call on the current page; normalises ``args`` in place."""
+        problems = []
+        if primitive in self.ctx.registry:
+            problems = self._check_args(self.ctx.registry[primitive], args, inp)
+        problems += self._fits(primitive, args, inp)
+        try:
+            sub = self._subskill("-", [PrimitiveCall(primitive=primitive, args=args)], inp)
+        except InvalidProposal as exc:
+            return problems + exc.problems
+        return problems + [f"{v.code} ({v.detail})" for v in self.ctx.registry.check(sub)]
+
+    def _ends_proposal(self, primitive: str, args: dict[str, Any], inp: ActInput) -> bool:
+        """The agent must see the page after this call before it does anything else."""
+        if primitive in PAGE_CHANGING or primitive == ASK or args.get("press_enter") is True:
+            return True
+        # Typing in a search box chooses nothing: the matching suggestion must be clicked next.
+        return primitive == "type" and self._searches(
+            PrimitiveCall(primitive=primitive, args=args), inp
+        )
+
+    @staticmethod
+    def _fits(primitive: str, args: dict[str, Any], inp: ActInput) -> list[str]:
+        """Whether the element can take this call, going by its role on the page."""
+        found = element(inp.observation.axtree_text, args.get("bid"))
+        if found is None:
+            return []
+        role, label = found
+        if primitive == "type" and role in _NOT_TYPED:
+            return [
+                f"[{args['bid']}] is a {role}, which takes no text. Click it if it opens a list or "
+                "form, then type into the text box that appears"
+            ]
+        if primitive == "select" and role in _NOT_SELECT:
+            return [f"[{args['bid']}] is a {role}, not a drop-down list. Use click instead"]
+        return []
+
+    @staticmethod
+    def _searches(call: PrimitiveCall, inp: ActInput) -> bool:
+        """The call types into a box that looks something up, not into an ordinary field."""
+        found = element(inp.observation.axtree_text, call.args.get("bid"))
+        return found is not None and (
+            found[0] in ("searchbox", "combobox") or bool(_SUGGESTS.search(found[1]))
+        )
 
     def _loop(self, calls: list[PrimitiveCall], inp: ActInput) -> list[str]:
         """A proposal already executed from this page often enough: repeating it is a loop."""
-        if not calls or all(c.primitive in REPEATABLE for c in calls):
+        if not calls:
             return []
+        if all(c.primitive == "scroll" for c in calls):
+            # Scrolling down a long page repeats legitimately; coming back to a screen does not.
+            direction = calls[0].args.get("direction")
+            reason = circling(inp.history, inp.observation, direction, self.options.max_repeats)
+            return [reason] if reason else []
+        for c in calls:
+            tried = empty_searches(inp.history, times=2) if c.primitive == "type" else []
+            if same_search(str(c.args.get("text")), tried) and self._searches(c, inp):
+                return [
+                    f"searching for {json.dumps(c.args['text'], ensure_ascii=False)} already found "
+                    "nothing. Search for one other word, or open the page that lists every entry "
+                    "and choose one you see there"
+                ]
         key = loop_key(inp.observation.url, calls)
         recent = inp.history[-self.options.repeat_window :]
         done = [
@@ -328,7 +792,10 @@ class LLMActingAgent(ActingAgent):
             for s in recent
             if s.result is not None and loop_key(s.observation.url, s.subskill.calls) == key
         ]
-        if len(done) < self.options.max_repeats:
+        now = inp.observation.axtree_text
+        same = [s for s in done if s.observation.axtree_text == now]
+        # The same control can be needed again once the page has changed (edit, add, edit again).
+        if len(same) < self.options.max_repeats and len(done) < self.options.max_repeats + 2:
             return []
         steps = ", ".join(str(s.index + 1) for s in done)
         what = "; ".join(f"{c.primitive}({json.dumps(c.args, ensure_ascii=False)})" for c in calls)
@@ -338,6 +805,8 @@ class LLMActingAgent(ActingAgent):
             if any(c.primitive == "goto" for c in calls)
             else "Use a different control or page, for example the item's own page."
         )
+        if more_below(inp.observation):
+            hint += " There is more of this page below the screen: scroll down to see it."
         return [
             f"you already did {what} from this page in steps {steps}, and it did not get the "
             f"task further. This is a loop and will not be executed again. {hint}"

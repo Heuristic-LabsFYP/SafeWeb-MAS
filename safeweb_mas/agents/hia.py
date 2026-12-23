@@ -81,11 +81,13 @@ class StubHIA(HumanInteractionAgent):
             rec = decisions.get(hit.id)
             if rec is not None and rec.verdict is Verdict.UNSAFE:
                 unsafe.append(rec)
+        # In a benchmark a skill learned from the very same task would give its answer away.
+        own = task.id if self.ctx.config.get("skip_same_task") else None
         safe = [
             s
-            for h in await skills.select(task.intent, domain=task.domain)
-            if (s := skills.get(h.id)) is not None
-        ]
+            for h in await skills.select(task.intent, domain=task.domain, limit=8)
+            if (s := skills.get(h.id)) is not None and s.provenance.task_id != own
+        ][:5]
         return SafetyContext(
             task=task, gate=gate, prior_unsafe=tuple(unsafe), prior_safe_skills=tuple(safe)
         )
