@@ -71,14 +71,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 from uuid import UUID
 
 from safeweb_mas.schema import DecisionRecord, Domain, Precedent, RetrievalHit
 
 from .precedents import derive_precedents
-from .store import rank, select_records
-from .vectors import Embedder, Field
+from .store import jaccard, rank, select_records
+from .vectors import Embedder, Field, text_similarities
 
 _EMBEDDINGS = """
 CREATE TABLE IF NOT EXISTS embeddings (
@@ -160,6 +161,11 @@ class SqliteDecisionStore:
         self, query: str, *, domain: Domain | None = None, limit: int = 5
     ) -> list[RetrievalHit]:
         return rank(self.all(), query, domain=domain, limit=limit)
+
+    async def similarity(self, query: str, texts: Sequence[str]) -> list[float]:
+        """How alike ``query`` is to each text, 0-1: by meaning with an embedder, else by words."""
+        scores = await text_similarities(query, texts, self._embedder)
+        return scores if scores is not None else [jaccard(query, t) for t in texts]
 
     async def select(
         self, query: str, *, domain: Domain | None = None, limit: int = 5

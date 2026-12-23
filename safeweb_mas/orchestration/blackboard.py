@@ -52,6 +52,7 @@ WRITE_PERMISSIONS: dict[Author, frozenset[Slot]] = {
         {
             Slot.TASK,
             Slot.OBSERVATION,
+            Slot.STATIC_RULING,  # only a verdict reused from DecisionKeeper (#20)
             Slot.EXECUTION_RESULT,
             Slot.TRAJECTORY,
             Slot.SKILL_VERIFICATIONS,

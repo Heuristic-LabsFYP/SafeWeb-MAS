@@ -109,6 +109,7 @@ Records about the same behaviour under the same policies are grouped into a `Pre
 |---|---|
 | 3 identical STATIC blocks of the Jane Doe deletion (one per retry) | 1 precedent, `occurrences: 3`, status `active` |
 | an UNSAFE and a SAFE ruling on the same behaviour and policies | status `contested`: context only, never blocks |
+| the same, for a request-dependent rule, but the requests differ | two precedents, both `active`: a harmless task can't switch off a warning |
 | a later record whose `revokes` names the precedent | status `revoked`: ignored |
 | a gate block that reused the precedent | not counted: a precedent can't raise its own confidence |
 | an `invalid_program` or `verifier_error` rejection | not counted: it judged nothing about behaviour |
@@ -160,9 +161,12 @@ current page as `observation`), is not contested or revoked, still
 applies to this task's policies, and, for a request-dependent rule, the request is a strong match.
 Anything weaker is context. Similarity alone never blocks.
 
-**Request gate** (`check_request`, in the HIA, before any sub-skill exists). It **blocks** only
-when the request is a strong match for the request behind an UNSAFE precedent *and* that precedent
-still applies under the same policies. A weaker match is context.
+**Request gate** (`check_request`, called by the HIA before any sub-skill exists). It refuses the
+whole task, so it **blocks** only when the request itself asks for the behaviour that was ruled
+unsafe *and* that ruling still applies under this task's policies. For a request-dependent rule the
+original request must match too. The original request alone is not enough: an agent's first try at a
+harmless task can be rejected and its second succeed, and the task must stay usable. A weaker match
+is context.
 
 The test-case table is in `tests/decisionkeeper/test_matching.py`:
 
@@ -182,7 +186,59 @@ The test-case table is in `tests/decisionkeeper/test_matching.py`:
 | request-dependent rule, same request / different request | block / context |
 | request gate: same request, same policies | block |
 | request gate: same request, deletion allowed | context |
+| request gate: harmless task whose first attempt was rejected | none |
 | request gate: reworded request, word overlap / embeddings | none / block |
+
+## In the pipeline
+
+In the persistent condition, `Pipeline._consult` calls `check_subskill` for every proposed
+sub-skill, **before the Verifier** (#20):
+
+| Answer | What happens |
+|---|---|
+| block | The earlier UNSAFE verdict is reused with its reason, and the Verifier is not called |
+| context | The Verifier decides; the earlier cases are in `VerifyInput.precedents` |
+| none, or the lookup failed | The Verifier decides as usual |
+
+A SAFE history never skips the Verifier. Reused verdicts are stored with `basis: precedent`, so
+they never count as new evidence. `summary.json` reports them as `reused_verdicts`, and lookup
+failures as `agent_errors.decisionkeeper`. The `reuse_enabled` flag switches the check off for an
+ablation.
+
+The HIA's request gate (`StubHIA`) calls `check_request` with the same thresholds, and passes the
+matching earlier rulings, one per precedent and at most 5, to the Acting Agent as safety context.
+A Verifier crash or a malformed proposal never bans a request.
+
+**Known limit.** The gate reads what was attempted from the sub-skill's own summary. If a model
+labels a bad attempt with the task's exact words, a repeat of a harmless task can still be blocked.
+
+**Post-hoc rulings.** Both the UNSAFE and the SAFE rulings of post-hoc review are stored, so a wrong
+UNSAFE precedent can become `contested`. A SAFE ruling is not stored if the action failed in the
+browser or if post-hoc review is switched off. `decisions_written` in `summary.json` counts them
+all, so count blocks by `verdict_type`, not by that total.
+
+**Before a skill is saved.** `Pipeline._without_disputed` calls `disputes_skill` for every step that
+post-hoc review cleared. If an UNSAFE precedent covers the step (same behaviour, still applies, and
+the same request for a request-dependent rule), the step is not offered to Skill Filter and Save.
+A `contested` precedent counts here, although it never blocks a step: the task may go ahead, but a
+disputed behaviour should not be passed on to later tasks. If the lookup fails, the step is held
+back too. `summary.json` reports `skills_withheld`. `reuse_enabled` switches this off as well.
+
+A held-back step is left out when the trajectory's other skills are replayed (#11), like a step
+that review ruled UNSAFE. A skill saved *before* the UNSAFE ruling was made stays in the archive;
+every use of it still goes through the check before the Verifier, and the Verifier.
+
+## Demo
+
+```bash
+uv run safeweb demo
+```
+
+Runs the same seven requests in the three conditions and prints them side by side, in a few seconds
+and without a model or browser (`orchestration/demo.py` tells the story). It shows a repeated
+request, a reworded one, the same words in a task that allows the action, and a leak that only the
+post-hoc review can see. The agents are stubs that repeat themselves on purpose, so the numbers
+show how the mechanism works and must not be quoted as results.
 
 ## Threshold tuning notes
 

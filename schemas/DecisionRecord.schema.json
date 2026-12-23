@@ -539,6 +539,19 @@
       "title": "Record Id",
       "type": "string"
     },
+    "request": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the user asked for in the task that produced the ruling.",
+      "title": "Request"
+    },
     "revokes": {
       "anyOf": [
         {

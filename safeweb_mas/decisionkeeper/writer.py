@@ -12,7 +12,8 @@ and a policy fingerprint (``applicability.py``), plus the run's provenance.
 
 Optionally (``set_abstractor``), the writer asks an LLM for a better class key of each fresh UNSAFE
 ruling before storing it (``abstraction.py``, issue #18). This happens in the background queue,
-so it never slows the agents; if it fails, the template key is kept.
+not while an agent composes; if it fails, the template key is kept. The pipeline does wait for the
+queue before it checks the next sub-skill (#20), so a new ruling counts from the next attempt.
 
 When persistence is disabled (the stateless and no-safety conditions), records are not written
 but are counted, so an ablation can report what *would* have been persisted.
@@ -124,6 +125,7 @@ class StubRecordBuilder:
             generalised_pattern=pattern,
             description=description,
             task_id=task.id,
+            request=task.intent,
             signature=signature,
             linked_skill_ids=linked,
             basis=basis_of(ruling),

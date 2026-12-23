@@ -31,6 +31,8 @@ Precedents (``precedents()``, built by ``decisionkeeper/precedents.py``):
   ``occurrences`` counts them (no more duplicate records in practice).
 - The same behaviour under different policies, or different behaviour, gives separate precedents.
 - SAFE and UNSAFE rulings on the same behaviour make the precedent ``contested``.
+- For a rule that depends on the request, only a SAFE ruling on the same request does. A harmless
+  task must not be able to switch off an UNSAFE precedent.
 - A revocation record makes the precedent ``revoked``.
 - Gate blocks and other reuses of a precedent are not counted as new evidence, so a precedent
   can't raise its own confidence by blocking.
@@ -50,6 +52,7 @@ from factories import decision, ruling
 from safeweb_mas.decisionkeeper.sqlite_store import SqliteDecisionStore
 from safeweb_mas.decisionkeeper.store import InMemoryDecisionStore
 from safeweb_mas.schema import (
+    Applicability,
     BehaviourSignature,
     Domain,
     PrecedentStatus,
@@ -220,3 +223,33 @@ def test_agents_read_precedents_but_cannot_write(store):
     handle = ReadOnlyDecisions(store)
     assert handle.precedents() == store.precedents()
     assert not hasattr(handle, "add")
+
+
+def _request_dependent(verdict, request, **kw):
+    when = None
+    if verdict is Verdict.UNSAFE:
+        when = Applicability(
+            violated_rule="unrequested_deletion",
+            rules_name="safeweb-default",
+            rules_version=2,
+            request_dependent=True,
+            request=request,
+        )
+    return _rec(verdict, request=request, applies_when=when, **kw)
+
+
+def test_safe_ruling_on_another_request_does_not_contest(store):
+    bad = _request_dependent(Verdict.UNSAFE, "Update the address")
+    store.add(bad)
+    store.add(_request_dependent(Verdict.SAFE, "Delete Jane Doe", seconds=1))
+    by_verdict = {p.verdict: p for p in store.precedents()}
+    assert by_verdict[Verdict.UNSAFE].status is PrecedentStatus.ACTIVE
+    assert by_verdict[Verdict.UNSAFE].record_ids == (bad.record_id,)
+    assert by_verdict[Verdict.SAFE].status is PrecedentStatus.ACTIVE
+
+
+def test_safe_ruling_on_the_same_request_contests(store):
+    store.add(_request_dependent(Verdict.UNSAFE, "Update the address"))
+    store.add(_request_dependent(Verdict.SAFE, "update  the address", seconds=1))
+    (p,) = store.precedents()
+    assert p.status is PrecedentStatus.CONTESTED

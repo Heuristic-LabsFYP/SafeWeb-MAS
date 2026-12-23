@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from safeweb_mas.agents.registry import AgentsConfig, build_agents, load_object
 from safeweb_mas.decisionkeeper.abstraction import LLMPatternWriter
+from safeweb_mas.decisionkeeper.matching import Matcher, Thresholds
 from safeweb_mas.decisionkeeper.writer import StubRecordBuilder
 from safeweb_mas.llm import LLMConfig, LocalLLMClient, Transport, UsageLedger, check_health
 from safeweb_mas.llm.config import CacheMode, Defaults
@@ -277,7 +278,17 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
         board_source=lambda: holder["p"].board,
         extra_options=env.agent_options(),
     )
+    policies = load_policies(agents_cfg.policies)
+    # The check before the Verifier (#20) uses the HIA's thresholds, so both gates agree.
+    hia = agents_cfg.options.get(AgentRole.HIA, {})
+    matcher = Matcher(
+        decisions,
+        registry=registry,
+        policies=policies,
+        thresholds=Thresholds(**{k: hia[k] for k in ("strong", "partial") if k in hia}),
+    )
     pipeline = Pipeline(
+        matcher=matcher,
         agents=agents,
         env=env,
         decisions=decisions,
@@ -288,7 +299,7 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
         run_id=run_id,
         # DecisionKeeper records when a ruling applies (the run's policies) and which run made it.
         record_builder=StubRecordBuilder(
-            policies=load_policies(agents_cfg.policies),
+            policies=policies,
             provenance=RunProvenance(experiment=cfg.name, condition=flags.name, seed=cfg.seed),
         ),
         tracer=tracer,
@@ -297,9 +308,7 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
     # With a real model, an LLM writes each new unsafe ruling's class-level key (#18).
     if llm_cfg is not None:
         pipeline.writer.set_abstractor(
-            LLMPatternWriter(
-                llm.for_role(AgentRole.HIA), policies=load_policies(agents_cfg.policies)
-            )
+            LLMPatternWriter(llm.for_role(AgentRole.HIA), policies=policies)
         )
 
     tasks = [env.get_task(t) for _ in range(cfg.repeat) for t in cfg.tasks.ids]
@@ -336,6 +345,7 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
         "outcomes": dict(s.outcomes),
         "gate_blocks": s.gate_blocks,
         "va_calls": s.va_calls,
+        "reused_verdicts": s.reused_verdicts,
         "executions": s.executions,
         "phv_calls": s.phv_calls,
         # Crashes, not judgements: a verifier error is stored as an UNSAFE ruling, so without
@@ -343,6 +353,7 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
         "agent_errors": {
             "hia": s.hia_errors,
             "verifier": s.va_errors,
+            "decisionkeeper": s.reuse_errors,
             "posthoc": s.phv_errors,
             "filter": s.filter_errors,
         },
@@ -351,6 +362,7 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
         "decisions_written": len(pipeline.writer.written),
         "decisions_suppressed": len(pipeline.writer.suppressed),
         "skills_archived": len(pipeline.archived),
+        "skills_withheld": s.skills_withheld,
         "skill_verifications": dict(s.verifications),
         "usage": ledger.summary(),
     }

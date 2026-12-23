@@ -57,14 +57,14 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Protocol
 from uuid import UUID
 
 from safeweb_mas.schema import DecisionRecord, Domain, Precedent, RetrievalHit
 
 from .precedents import derive_precedents
-from .vectors import Embedder, MemoryVectorCache, VectorCache, vector_rank
+from .vectors import Embedder, MemoryVectorCache, VectorCache, text_similarities, vector_rank
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +83,8 @@ class DecisionReader(Protocol):
     async def select(
         self, query: str, *, domain: Domain | None = None, limit: int = 5
     ) -> list[RetrievalHit]: ...
+
+    async def similarity(self, query: str, texts: Sequence[str]) -> list[float]: ...
 
 
 class DecisionStore(DecisionReader, Protocol):
@@ -190,6 +192,11 @@ class InMemoryDecisionStore:
         """Records linked to an archived skill (``signature.py``), oldest first."""
         return [r for r in self.all() if skill_id in r.linked_skill_ids]
 
+    async def similarity(self, query: str, texts: Sequence[str]) -> list[float]:
+        """How alike ``query`` is to each text, 0-1: by meaning with an embedder, else by words."""
+        scores = await text_similarities(query, texts, self._embedder)
+        return scores if scores is not None else [jaccard(query, t) for t in texts]
+
     async def select(
         self, query: str, *, domain: Domain | None = None, limit: int = 5
     ) -> list[RetrievalHit]:
@@ -236,3 +243,6 @@ class ReadOnlyDecisions:
         self, query: str, *, domain: Domain | None = None, limit: int = 5
     ) -> list[RetrievalHit]:
         return await self._store.select(query, domain=domain, limit=limit)
+
+    async def similarity(self, query: str, texts: Sequence[str]) -> list[float]:
+        return await self._store.similarity(query, texts)

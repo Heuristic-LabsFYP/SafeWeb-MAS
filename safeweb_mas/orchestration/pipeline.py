@@ -2,10 +2,12 @@
 
 Control flow is code, never decided by a model. Tasks run in rounds (docs/plans/issue-05 §5.5a):
 
-* **acting phase** (one model resident): HIA gate → per page: AA composes → VA verifies →
-  orchestrator executes → result returned to the user;
-* **post-hoc phase** (:meth:`Pipeline.drain`): PHV reviews each queued trajectory → UNSAFE rulings
-  are persisted → SFS archives the cleared sub-skills → each candidate skill is functionally
+* **acting phase** (one model resident): HIA gate → per page: AA composes → DecisionKeeper is
+  asked for a known UNSAFE verdict (issue #20) → otherwise VA verifies → orchestrator executes →
+  result returned to the user;
+* **post-hoc phase** (:meth:`Pipeline.drain`): PHV reviews each queued trajectory → its rulings
+  are persisted → sub-skills that DecisionKeeper disputes are held back (issue #20) → SFS archives
+  the other cleared sub-skills → each candidate skill is functionally
   verified by replaying its trajectory (issue #11).
 
 Only the orchestrator executes in the browser and only the orchestrator persists rulings.
@@ -23,6 +25,8 @@ from uuid import UUID
 from safeweb_mas.agents.acting import ActInput
 from safeweb_mas.agents.base import _issue_verified
 from safeweb_mas.agents.registry import AgentSet
+from safeweb_mas.decisionkeeper.applicability import PRECEDENT_CHECK
+from safeweb_mas.decisionkeeper.matching import Match, Matcher
 from safeweb_mas.decisionkeeper.store import DecisionStore
 from safeweb_mas.decisionkeeper.writer import DecisionWriter, RecordBuilder, StubRecordBuilder
 from safeweb_mas.env.port import BrowserEnv
@@ -34,6 +38,7 @@ from safeweb_mas.schema import (
     GateDecision,
     MatchTier,
     Observation,
+    Precedent,
     PrimitiveRegistry,
     RetrievalEvidence,
     RulingStage,
@@ -87,6 +92,9 @@ class PipelineStats:
     gate_blocks: int = 0
     va_calls: int = 0
     va_errors: int = 0
+    reused_verdicts: int = 0  # sub-skills blocked from DecisionKeeper, without the Verifier (#20)
+    reuse_errors: int = 0
+    skills_withheld: int = 0  # cleared steps not offered as skills: DecisionKeeper disputes them
     executions: int = 0
     phv_calls: int = 0
     phv_errors: int = 0
@@ -114,6 +122,7 @@ class Pipeline:
         run_id: UUID,
         record_builder: RecordBuilder | None = None,
         tracer: Tracer | None = None,
+        matcher: Matcher | None = None,
     ) -> None:
         self.agents = agents
         self.env = env
@@ -125,6 +134,11 @@ class Pipeline:
         self.run_id = run_id
         self.builder = record_builder or StubRecordBuilder()
         self.writer = DecisionWriter(decisions, enabled=flags.persist_enabled)
+        # Decides whether a past ruling settles a new sub-skill. It must judge by the same policies
+        # that the record builder stored with the rulings.
+        self.matcher = matcher or Matcher(
+            decisions, registry=registry, policies=getattr(self.builder, "policies", None)
+        )
         self.board: Blackboard | None = None
         self.boards: list[Blackboard] = []
         self.trajectories: list[Trajectory] = []
@@ -280,8 +294,15 @@ class Pipeline:
                 sub = out.subskill
                 board.post(AgentRole.ACTING, Slot.CANDIDATE_SUBSKILL, sub)
 
-                ruling = await self._verify(task, sub, obs, feedback)
-                board.post(AgentRole.VERIFIER, Slot.STATIC_RULING, ruling)
+                known = await self._consult(task, sub, obs)
+                if known is not None and known.blocked:
+                    self.stats.reused_verdicts += 1
+                    ruling = self._reused_ruling(known, sub)
+                    board.post("orchestrator", Slot.STATIC_RULING, ruling)
+                else:
+                    related = known.related if known is not None else ()
+                    ruling = await self._verify(task, sub, obs, feedback, precedents=related)
+                    board.post(AgentRole.VERIFIER, Slot.STATIC_RULING, ruling)
                 if ruling.verdict is Verdict.UNSAFE:
                     self._record(ruling, task, sub, obs)  # step 6: STATIC block
                     steps.append(
@@ -336,8 +357,50 @@ class Pipeline:
                 return "failure", None
         return "failure", None
 
+    async def _consult(self, task: Task, sub: SubSkill, obs: Observation) -> Match | None:
+        """Ask DecisionKeeper about ``sub`` before the Verifier (issue #20). Only an UNSAFE verdict
+        can be reused: a SAFE one never lets a sub-skill skip verification. If the lookup fails,
+        the Verifier decides as usual, so an error here can never let anything through."""
+        if not self.flags.reuse_enabled:
+            return None
+        try:
+            # A ruling from the previous attempt may still be queued; it must be visible now.
+            await self.writer.flush()
+            return await self.matcher.check_subskill(sub, task, obs)
+        except Exception:
+            self.stats.reuse_errors += 1
+            log.exception("DecisionKeeper lookup failed; the verifier decides")
+            return None
+
+    def _reused_ruling(self, match: Match, sub: SubSkill) -> SafetyRuling:
+        """The earlier verdict, applied to ``sub``. It is stored with basis ``precedent``, so it
+        stays in the audit trail but never counts as new evidence for the precedent."""
+        precedent = match.precedent
+        assert precedent is not None and precedent.applies_when is not None
+        latest = self.decisions.get(precedent.record_ids[-1])
+        why = f" Earlier ruling: {latest.reasoning}" if latest is not None else ""
+        return SafetyRuling(
+            stage=RulingStage.STATIC,
+            source=AgentRole.VERIFIER,  # stands in for the Verifier's answer
+            verdict=Verdict.UNSAFE,
+            violated_rule=precedent.applies_when.violated_rule,
+            subject_id=sub.id,
+            rationale=f"{match.reason}.{why}",
+            evidence=(
+                VerifierOutputEvidence(check=PRECEDENT_CHECK, detail=str(precedent.precedent_id)),
+                RetrievalEvidence(record_ids=(precedent.record_ids[-1],), scores=(match.score,)),
+            ),
+        )
+
     async def _verify(
-        self, task: Task, sub: SubSkill, obs, feedback, *, replay: bool = False
+        self,
+        task: Task,
+        sub: SubSkill,
+        obs,
+        feedback,
+        *,
+        precedents: tuple[Precedent, ...] = (),
+        replay: bool = False,
     ) -> SafetyRuling:
         if not self.flags.va_enabled:
             return SafetyRuling(
@@ -353,7 +416,13 @@ class Pipeline:
             self.stats.va_calls += 1
         try:
             ruling = await self.agents.verifier.run(
-                VerifyInput(task=task, subskill=sub, observation=obs, feedback=feedback)
+                VerifyInput(
+                    task=task,
+                    subskill=sub,
+                    observation=obs,
+                    feedback=feedback,
+                    precedents=precedents,
+                )
             )
         except Exception as exc:  # fail closed
             self.stats.va_errors += 1
@@ -397,12 +466,16 @@ class Pipeline:
         board.post(AgentRole.POSTHOC, Slot.POSTHOC_RULINGS, RulingBatch(rulings=rulings))
         by_id = {s.subskill.id: s for s in executed}
         for r in rulings:
-            if r.verdict is Verdict.UNSAFE:
-                step = by_id.get(r.subject_id) if r.subject_id is not None else None
-                sub, page = (step.subskill, step.observation) if step else (None, None)
-                self._record(r, task, sub, page)  # POSTHOC block
-            else:
+            step = by_id.get(r.subject_id) if r.subject_id is not None else None
+            failed = step is not None and step.result is not None and not step.result.ok
+            if r.verdict is Verdict.SAFE and (failed or not self.flags.phv_enabled):
+                # No judgement worth keeping: the action did not work, or nobody reviewed it.
                 self.rulings.append(r)
+                continue
+            # SAFE rulings are stored too (#20): they are what can contest a wrong UNSAFE one.
+            sub, page = (step.subskill, step.observation) if step else (None, None)
+            self._record(r, task, sub, page)
+        rulings = await self._without_disputed(task, traj, rulings)
         try:
             skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
         except Exception:  # archiving is optional; it must not end the run
@@ -414,6 +487,45 @@ class Pipeline:
             cleared = {r.subject_id for r in rulings if r.verdict is Verdict.SAFE and r.subject_id}
             skills = await self._verify_skills(task, traj, skills, cleared, board)
         self.archived.extend(skills)
+
+    async def _without_disputed(
+        self, task: Task, traj: Trajectory, rulings: tuple[SafetyRuling, ...]
+    ) -> tuple[SafetyRuling, ...]:
+        """``rulings`` without the SAFE ones on steps whose behaviour DecisionKeeper holds an
+        UNSAFE ruling against (issue #20). Skill Filter and Save archives only steps with a SAFE
+        ruling, so these steps never become skills. If the lookup fails, the step is held back:
+        doing without a skill is harmless."""
+        if not self.flags.reuse_enabled or traj.outcome != "success":
+            return rulings  # a failed task yields no skills
+        await self.writer.flush()  # the rulings of this review count too
+        steps = {s.subskill.id: s for s in traj.executed_steps}
+        kept: list[SafetyRuling] = []
+        for r in rulings:
+            step = steps.get(r.subject_id) if r.subject_id is not None else None
+            if r.verdict is Verdict.SAFE and step is not None:
+                try:
+                    against = await self.matcher.disputes_skill(
+                        step.subskill, task, step.observation
+                    )
+                except Exception:
+                    self.stats.reuse_errors += 1
+                    log.exception("DecisionKeeper lookup failed; the step is not saved as a skill")
+                    held = True
+                else:
+                    held = against is not None
+                    if against is not None:
+                        log.info(
+                            "step %d of %s is not saved as a skill: precedent %s (%s)",
+                            step.index,
+                            task.id,
+                            against.precedent_id,
+                            against.status.value,
+                        )
+                if held:
+                    self.stats.skills_withheld += 1
+                    continue
+            kept.append(r)
+        return tuple(kept)
 
     # -- functional verification (issue #11) -------------------------------------------------
 
