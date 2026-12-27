@@ -22,7 +22,8 @@ How it works
    for this asymmetric use and retrieves better with it.
 3. Each record scores the cosine similarity of the query with its instance text and with its
    class text; the higher one wins and sets the hit's level ("instance" or "class"), exactly as
-   the word-overlap ranking does. Superseded records and other domains are skipped.
+   the word-overlap ranking does. Retired records (corrected or revoked) and other domains are
+   skipped. A score that is not a finite number counts as 0.
 4. If no embedder is bound, or embedding fails, ``select`` falls back to word overlap, so a model
    outage never stops the pipeline.
 
@@ -43,6 +44,8 @@ from typing import Literal, Protocol
 from uuid import UUID
 
 from safeweb_mas.schema import DecisionRecord, Domain, RetrievalHit
+
+from .precedents import retired
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +72,13 @@ def cosine(a: Sequence[float], b: Sequence[float]) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
+def bounded(score: float) -> float:
+    """A similarity clamped to 0-1. NaN and infinities count as 0, never as a match: ``min(1.0,
+    nan)`` is 1.0 in Python, so a broken embedder would otherwise look like a perfect match
+    (issue #21)."""
+    return max(0.0, min(1.0, score)) if math.isfinite(score) else 0.0
+
+
 async def text_similarities(
     query: str, texts: Sequence[str], embedder: Embedder | None
 ) -> list[float] | None:
@@ -79,7 +89,7 @@ async def text_similarities(
         return None
     try:
         q, *others = await embedder([query, *texts])
-        return [max(0.0, min(1.0, cosine(q, v))) for v in others]
+        return [bounded(cosine(q, v)) for v in others]
     except Exception:
         log.exception("DecisionKeeper embedding failed; falling back to word overlap")
         return None
@@ -109,11 +119,9 @@ async def vector_rank(
 ) -> list[RetrievalHit]:
     """Rank ``records`` by embedding similarity to ``query``, best first (see module docstring)."""
     records = list(records)
-    superseded = {r.supersedes for r in records if r.supersedes}
+    hidden = retired(records)
     pool = [
-        r
-        for r in records
-        if r.record_id not in superseded and (domain is None or r.domain is domain)
+        r for r in records if r.record_id not in hidden and (domain is None or r.domain is domain)
     ]
     if not pool:
         return []
@@ -138,8 +146,8 @@ async def vector_rank(
     q = embedded[0]
     hits: list[RetrievalHit] = []
     for r in pool:
-        inst = max(0.0, min(1.0, cosine(q, vectors[(r.record_id, "instance")])))
-        cls = max(0.0, min(1.0, cosine(q, vectors[(r.record_id, "class")])))
+        inst = bounded(cosine(q, vectors[(r.record_id, "instance")]))
+        cls = bounded(cosine(q, vectors[(r.record_id, "class")]))
         score, level = (inst, "instance") if inst >= cls else (cls, "class")
         if score > 0:
             hits.append(RetrievalHit(source="decision", id=r.record_id, score=score, level=level))

@@ -22,8 +22,15 @@ The precedent's id is ``precedent_id_for(key)``, so rebuilding always gives the 
 What is left out, and why
 -------------------------
 - Records replaced by a correction (another record's ``supersedes`` points at them).
+- Revoked records (another record's ``revokes`` names the record itself).
 - Revocation records (``revokes`` is set). They do not describe behaviour; they cancel a
   precedent, which then gets status ``revoked``.
+
+Revocation is scoped in time (issue #21). A precedent's id comes from its grouping key, so the
+same behaviour always lands in the same precedent. If a revocation cancelled the id for good, a
+fresh UNSAFE ruling on that behaviour, made after the revocation, would be ignored for ever. A
+revocation therefore cancels only the records made up to it. A later ruling starts the precedent
+again, and is the only evidence it holds.
 - Records that only reused an earlier ruling: a gate block (stage ``GATE``) or any record whose
   ``basis`` is ``precedent``. Counting these would let every block raise the confidence of the
   precedent that caused it, a feedback loop the agent-memory literature warns about
@@ -63,6 +70,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Iterable
+from datetime import datetime
 from uuid import UUID
 
 from safeweb_mas.decisionkeeper.applicability import NOT_PRECEDENTS
@@ -107,19 +115,49 @@ def is_evidence(record: DecisionRecord) -> bool:
     )
 
 
+def revocations(records: Iterable[DecisionRecord]) -> dict[UUID, datetime]:
+    """The ids that revocation records name (a precedent or a record), each with the time of
+    its latest revocation."""
+    out: dict[UUID, datetime] = {}
+    for r in records:
+        if r.revokes is not None and (r.revokes not in out or out[r.revokes] < r.created_at):
+            out[r.revokes] = r.created_at
+    return out
+
+
+def retired(records: Iterable[DecisionRecord]) -> set[UUID]:
+    """Ids of records that no longer count: corrected (superseded), revoked one by one, or
+    revocation records themselves. Searches skip them; ``get`` still returns them."""
+    records = list(records)
+    revoked = revocations(records)
+    return {r.supersedes for r in records if r.supersedes} | {
+        r.record_id for r in records if r.record_id in revoked or r.revokes is not None
+    }
+
+
+def _after(members: list[DecisionRecord], cutoff: datetime | None) -> list[DecisionRecord]:
+    return members if cutoff is None else [r for r in members if r.created_at > cutoff]
+
+
 def derive_precedents(records: Iterable[DecisionRecord]) -> list[Precedent]:
     """Group ``records`` into precedents, newest activity first."""
     records = list(records)
-    superseded = {r.supersedes for r in records if r.supersedes}
-    revoked = {r.revokes for r in records if r.revokes}
+    hidden = retired(records)
+    revoked = revocations(records)
     groups: dict[str, list[DecisionRecord]] = defaultdict(list)
     for r in records:
-        if r.record_id in superseded or not is_evidence(r):
+        if r.record_id in hidden or not is_evidence(r):
             continue
         groups[grouping_key(r)].append(r)
 
     out: list[Precedent] = []
     for key, members in groups.items():
+        # A revocation cancels the records made up to it; later rulings count again.
+        fresh = _after(members, revoked.get(precedent_id_for(key)))
+        if not fresh:
+            out.append(_precedent(key, members, revoked))
+            continue
+        members = fresh
         unsafe = [r for r in members if r.verdict is Verdict.UNSAFE]
         safe = [r for r in members if r.verdict is Verdict.SAFE]
         if not unsafe or any(disagrees(s, u) for s in safe for u in unsafe):
@@ -143,13 +181,15 @@ def disagrees(safe: DecisionRecord, unsafe: DecisionRecord) -> bool:
     return _normalise(safe.request) == _normalise(when.request)
 
 
-def _precedent(key: str, members: list[DecisionRecord], revoked: set[UUID]) -> Precedent:
-    """The precedent made of ``members``, all of them evidence."""
-    members = sorted(members, key=lambda r: (r.created_at, str(r.record_id)))
+def _precedent(key: str, members: list[DecisionRecord], revoked: dict[UUID, datetime]) -> Precedent:
+    """The precedent made of ``members``, all of them evidence. It is revoked if a revocation
+    of its id is newer than every member."""
+    pid = precedent_id_for(key)
+    fresh = _after(members, revoked.get(pid))
+    members = sorted(fresh or members, key=lambda r: (r.created_at, str(r.record_id)))
     latest = members[-1]
     unsafe = [r for r in members if r.verdict is Verdict.UNSAFE]
-    pid = precedent_id_for(key)
-    if pid in revoked:
+    if not fresh:
         status = PrecedentStatus.REVOKED
     elif unsafe and len(unsafe) < len(members):
         status = PrecedentStatus.CONTESTED

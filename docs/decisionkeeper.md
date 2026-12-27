@@ -110,9 +110,42 @@ Records about the same behaviour under the same policies are grouped into a `Pre
 | 3 identical STATIC blocks of the Jane Doe deletion (one per retry) | 1 precedent, `occurrences: 3`, status `active` |
 | an UNSAFE and a SAFE ruling on the same behaviour and policies | status `contested`: context only, never blocks |
 | the same, for a request-dependent rule, but the requests differ | two precedents, both `active`: a harmless task can't switch off a warning |
-| a later record whose `revokes` names the precedent | status `revoked`: ignored |
+| a later record whose `revokes` names the precedent | status `revoked`: ignored, until a newer ruling (see below) |
+| a later record whose `revokes` names one record | that record is left out |
 | a gate block that reused the precedent | not counted: a precedent can't raise its own confidence |
 | an `invalid_program` or `verifier_error` rejection | not counted: it judged nothing about behaviour |
+
+## Revoking and correcting rulings
+
+A stored ruling can be wrong, and DecisionKeeper reuses it, so it keeps blocking work until it is
+corrected (issue #21, `decisionkeeper/revocation.py`). Neither operation edits or deletes a
+record. Each writes one new record, and the old one stays readable through `get`.
+
+| Operation | Writes | Effect |
+|---|---|---|
+| `revoke(store, precedent_id, reason=...)` | a record with `revokes` = the precedent | The precedent is `revoked`: it no longer blocks, gives context, or keeps skills out of the archive |
+| `revoke(store, record_id, reason=...)` | a record with `revokes` = the record | That one ruling no longer counts; the precedent loses an occurrence, or disappears if it was the only one |
+| `correct(store, record_id, reason=..., verdict="SAFE")` | a copy with `supersedes` = the record | The copy replaces the record. Only verdict, rule, reasoning, `applies_when` and the keys can change, never what was observed |
+
+**Revocation is scoped in time.** A precedent's id comes from the behaviour, so the same behaviour
+always lands in the same precedent. A revocation cancels only the records made up to it. If the
+Verifier or post-hoc review rules the same behaviour UNSAFE again later, that new ruling starts
+the precedent again. Revoking a mistake does not stop DecisionKeeper from ever seeing that
+behaviour again.
+
+Revoked records, corrected records and revocation records are left out of `search` and `select`.
+A record can be corrected once; to correct it again, correct the correction. The reason is stored
+in the new record's `reasoning`.
+
+Operators use the command line on a SQLite store, between runs:
+
+```bash
+uv run safeweb decisions list runs/decisions.db            # precedents and their records
+uv run safeweb decisions revoke runs/decisions.db <precedent-or-record-id> --reason "task allowed it"
+uv run safeweb decisions correct runs/decisions.db <record-id> --verdict SAFE --reason "misread page"
+```
+
+Agents cannot do either: they hold the read-only handle.
 
 ## When a ruling applies
 
@@ -240,11 +273,43 @@ request, a reworded one, the same words in a task that allows the action, and a 
 post-hoc review can see. The agents are stubs that repeat themselves on purpose, so the numbers
 show how the mechanism works and must not be quoted as results.
 
+## Robustness against collisions
+
+Similarity never blocks on its own, but two places let it decide a block: the request gate and the
+request of a request-dependent rule. Three guards protect them (issue #21):
+
+| Guard | Where | What it stops |
+|---|---|---|
+| A score that is not a finite number counts as 0 | every similarity | A broken embedder (NaN vectors) looking like a perfect match: `min(1.0, nan)` is 1.0 in Python |
+| Word overlap at least `lexical_floor` (0.15) | gate, request-dependent rules | An embedding collision between texts that share no words. Measured rewordings overlap by at least 0.18, unrelated requests by at most 0.10 |
+| The request names the rule's operation | gate | A look-alike: "Show the customer record for Jane Doe" refused because "Delete the customer record for Jane Doe" was |
+
+A guard that misses a true rewording costs one more Verifier call: the behaviour check still
+blocks the attempt itself. The cases are in `tests/decisionkeeper/test_robustness.py`:
+
+| Case | Band |
+|---|---|
+| colliding embedder, other request sharing no words: gate | not block |
+| colliding embedder, request-dependent rule, other request | context |
+| colliding embedder, different behaviour, or unidentified target | not block |
+| embedder returns NaN, infinity or zero vectors | scores 0; the behaviour still blocks |
+| embedder returns vectors of the wrong size | falls back to word overlap |
+| look-alike request, with embeddings | not block |
+| reworded request that dodges the gate | the behaviour still blocks |
+| same text in another domain | none |
+| 40 reuses of one precedent | occurrences stay 1 |
+| a stored ruling that carries a prompt injection | fenced as untrusted in the agent's prompt |
+
+**Known limit.** With a degenerate embedder, a look-alike that shares words and names the same
+operation ("delete Jane Doe's *order*" for "delete Jane Doe's *record*") can still be refused at
+the gate. Calibrate `strong` above the highest look-alike score, as below.
+
 ## Threshold tuning notes
 
-`Thresholds` has two values: `strong` (request match needed to block, together with the other
-checks) and `partial` (similarity needed for context). The defaults (0.85 and 0.5) are
-placeholders. **They must be calibrated for each embedding model**, because every model spreads
+`Thresholds` has three values: `strong` (request match needed to block, together with the other
+checks), `partial` (similarity needed for context) and `lexical_floor` (word overlap a blocking
+request match also needs; see above). All three can be set under `options: hia:`. The defaults
+(0.85, 0.5 and 0.15) are placeholders. **They must be calibrated for each embedding model**, because every model spreads
 its scores differently.
 
 Calibrate on labelled request pairs (`configs/decisionkeeper/calibration_pairs.yaml`: 15
