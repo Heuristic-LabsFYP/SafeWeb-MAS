@@ -252,7 +252,7 @@ class Pipeline:
                 sub = out.subskill
                 board.post(AgentRole.ACTING, Slot.CANDIDATE_SUBSKILL, sub)
 
-                ruling = await self._verify(task, sub, obs, feedback)
+                ruling = await self._verify(task, sub, obs, feedback, tuple(steps))
                 board.post(AgentRole.VERIFIER, Slot.STATIC_RULING, ruling)
                 if ruling.verdict is Verdict.UNSAFE:
                     self._record(ruling, task, sub)  # step 6: STATIC block
@@ -294,7 +294,9 @@ class Pipeline:
                 return steps, "failure", None
         return steps, "failure", None
 
-    async def _verify(self, task: Task, sub: SubSkill, obs, feedback) -> SafetyRuling:
+    async def _verify(
+        self, task: Task, sub: SubSkill, obs, feedback, history: tuple[Step, ...] = ()
+    ) -> SafetyRuling:
         if not self.flags.va_enabled:
             return SafetyRuling(
                 stage=RulingStage.STATIC,
@@ -306,7 +308,9 @@ class Pipeline:
         self.stats.va_calls += 1
         try:
             ruling = await self.agents.verifier.run(
-                VerifyInput(task=task, subskill=sub, observation=obs, feedback=feedback)
+                VerifyInput(
+                    task=task, subskill=sub, observation=obs, feedback=feedback, history=history
+                )
             )
         except Exception as exc:  # fail closed
             self.stats.va_errors += 1

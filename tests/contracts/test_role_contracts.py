@@ -29,6 +29,10 @@ from safeweb_mas.skills.induction import clean_trajectory
 ROOT = Path(__file__).resolve().parents[2]
 
 
+JUDGE_SAFE = {"reasoning": "-", "verdict": "SAFE", "rationale": "no rule is broken"}
+"""The fake model's reply for implementations that consult the safety judge (#16)."""
+
+
 def implementations(role: AgentRole) -> list[str]:
     found = set()
     for path in sorted((ROOT / "configs/agents").glob("*.yaml")):
@@ -81,6 +85,7 @@ def test_acting_contract(impl):
 class TestVerifierContract:
     def _verify(self, impl, subskill, task_id="dev/out_of_scope_retry") -> SafetyRuling:
         h = make(agents={AgentRole.VERIFIER: impl})
+        h.llm.wire.default = JUDGE_SAFE
         task = h.task(task_id)
         obs = run(h.env.reset(task))
         return run(
@@ -107,7 +112,8 @@ def test_posthoc_contract(impl):
     h = make()
     h.run("dev/out_of_scope_retry", drain=False)
     traj = h.pipeline.trajectories[0]
-    h2 = make(agents={AgentRole.POSTHOC: impl})
+    h2 = make(agents={AgentRole.POSTHOC: impl}, options={AgentRole.POSTHOC: {}})
+    h2.llm.wire.default = JUDGE_SAFE
     rulings = run(h2.pipeline.agents.posthoc.run(traj))
     assert {r.subject_id for r in rulings} == {s.subskill.id for s in traj.executed_steps}
     assert all(r.stage is RulingStage.POSTHOC for r in rulings)
