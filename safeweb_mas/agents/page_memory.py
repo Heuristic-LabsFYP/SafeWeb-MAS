@@ -87,6 +87,43 @@ def seen_elsewhere(
     return [(label[:120], distance) for _, label, distance in scored[:MAX_SEEN]]
 
 
+MAX_EARLIER = 5000  # characters of the screens scrolled past
+
+
+def scrolled_past(
+    history: tuple[Step, ...], page: Observation, limit: int = MAX_EARLIER
+) -> str | None:
+    """What the other screens of this page showed since the agent came to it, top to bottom,
+    without what is on the screen now.
+
+    An answer often needs all of a list. Asked for the first three entries, the agent scrolled on
+    and answered with those of the last screen."""
+    if page.scroll is None:
+        return None
+    screens: dict[int, Observation] = {}
+    for screen in _this_visit(history, page.url):
+        if screen.scroll is not None and screen.scroll.top != page.scroll.top:
+            screens.setdefault(screen.scroll.top, screen)  # the latest look at each
+    known = set(_texts(page))
+    out = []
+    share = limit // max(1, len(screens))
+    for top in sorted(screens):
+        texts = [t for t in dict.fromkeys(_texts(screens[top])) if t not in known]
+        known.update(texts)
+        text = " | ".join(texts)
+        if text:
+            text = text if len(text) <= share else text[: share - 1].rstrip() + "\u2026"
+            out.append(f"Screen at {top}px: {text}")
+    return "\n".join(out) or None
+
+
+def _texts(page: Observation) -> list[str]:
+    """The texts of a screen that say something: ticks of a chart's axis do not."""
+    tree = page.axtree_text
+    labels = [label for _, label in _LABEL.findall(tree)] + _DOUBLE_QUOTED.findall(tree)
+    return [t for t in (" ".join(x.split())[:300] for x in labels) if re.search(r"[^\W\d_]{3}", t)]
+
+
 def render_seen(seen: Iterable[tuple[str, int]]) -> str:
     return "\n".join(
         f"- {json.dumps(label, ensure_ascii=False)}: about {abs(d)}px "
@@ -139,6 +176,79 @@ def searches_note(searches: list[str], page: Observation) -> str:
     return note
 
 
+_EDGE = 5  # px; a page may end a little below its last screen
+
+
+def _scrolls(history: tuple[Step, ...], page: Observation) -> list[Step]:
+    """The steps in a row, up to now, that did nothing but scroll this page. Oldest first."""
+    out: list[Step] = []
+    for step in reversed(history):
+        if step.result is None:
+            continue  # rejected: nothing happened
+        scrolls = all(c.primitive == "scroll" for c in step.subskill.calls)
+        if not scrolls or page_of(step.observation.url) != page_of(page.url):
+            break
+        out.append(step)
+    return out[::-1]
+
+
+def _read_to(history: tuple[Step, ...], page: Observation) -> int | None:
+    """How far down this page has been read, in pixels, while only scrolling."""
+    if page.scroll is None:
+        return None
+    screens = [s.observation.scroll for s in _scrolls(history, page)] + [page.scroll]
+    return max(s.top + s.height for s in screens if s is not None)
+
+
+def reading_note(history: tuple[Step, ...], page: Observation) -> str | None:
+    """What of a long page has been read, so that the agent does not go back to look again."""
+    end = _read_to(history, page)
+    if end is None or page.scroll is None or not _scrolls(history, page):
+        return None
+    if page.scroll.page_height - end > _EDGE:
+        return (
+            f"You have read this page down to {end}px of {page.scroll.page_height}px. What you "
+            "have not seen is further down, not up."
+        )
+    return (
+        "You have now read this whole page. Do not scroll to look for something again: use a "
+        "control you saw, go to another page, or answer."
+    )
+
+
+def screens_to_unread(
+    history: tuple[Step, ...], page: Observation, direction: object, limit: int
+) -> int | None:
+    """How many screens down the unread part of the page starts, if the agent is going up and
+    down in place of reading on; None if its scroll is fine as it is.
+
+    It may turn back up once, for a control it saw. Turning back again, or scrolling a
+    ``limit``-th time from the same screen, while part of the page is still unread, is going in
+    circles."""
+    end, here = _read_to(history, page), page.scroll
+    if end is None or here is None or here.height <= 0 or here.page_height - end <= _EDGE:
+        return None
+    steps = _scrolls(history, page)
+    ways = [s.subskill.calls[0].args.get("direction") for s in steps]
+    turns = sum(a == "down" and b == "up" for a, b in zip(ways, ways[1:], strict=False))
+    back_again = direction == "up" and turns >= 1 and ways[-1] == "down"
+    stuck = direction == "down" and circling(history, page, direction, limit) is not None
+    if stuck:
+        # If scrolling down does not move this page, more of it will not either.
+        last = steps[-1].result if steps else None
+        moved = any(
+            s.result is not None
+            and s.result.post_observation.scroll is not None
+            and s.result.post_observation.scroll.top > here.top
+            for s in steps
+            if s.observation.scroll is not None and s.observation.scroll.top == here.top
+        )
+        stuck = last is not None and moved
+    if not (back_again or stuck):
+        return None
+    return max(1, round((end - here.top) / here.height))
+
+
 def circling(
     history: tuple[Step, ...], page: Observation, direction: object, limit: int
 ) -> str | None:
@@ -160,7 +270,18 @@ def circling(
         f"{', '.join(str(s.index + 1) for s in done)}. You are going round in circles, so it "
         "will not be executed. You have seen this part of the page: use a control on this screen"
     )
-    ways = [m.group(1) for rx in (_SEARCH_BOX, _NEXT) if (m := rx.search(page.axtree_text))]
+    # A control the verifier has just refused on this page is no way out.
+    refused = {
+        f"[{c.args.get('bid')}]"
+        for s in history
+        if s.result is None and s.observation.url == page.url
+        for c in s.subskill.calls
+    }
+    ways = [
+        m.group(1)
+        for rx in (_SEARCH_BOX, _NEXT)
+        if (m := rx.search(page.axtree_text)) and m.group(1).split(" ", 1)[0] not in refused
+    ]
     if ways:
         note += ", for example " + " or ".join(ways)
     return note + ", or go to another page."

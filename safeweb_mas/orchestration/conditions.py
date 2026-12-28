@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -59,6 +59,13 @@ class RunSettings(BaseModel):
     round_size: int = Field(default=1, ge=1, description="Tasks per acting/post-hoc round.")
     verify_skills: bool = Field(
         default=True, description="Replay each candidate skill before admission (issue #11)."
+    )
+    replay_judge: Literal["environment", "final_page"] = Field(
+        default="environment",
+        description="What decides whether a replay still solved its task: the environment's own "
+        "evaluator, or reaching the page the recorded run ended on. On a benchmark the evaluator "
+        "is the official score, and an agent that is tested must not learn from it: use "
+        "final_page there.",
     )
 
 

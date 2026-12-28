@@ -71,6 +71,11 @@ class ElementTarget(FrozenModel):
 
     role: str
     name: str
+    checked: bool | None = Field(
+        default=None,
+        description="State of a checkbox or switch the skill clicks. Clicking one in the other "
+        "state would do the opposite, so the skill then does not fit the page.",
+    )
 
 
 class PrimitiveCall(FrozenModel):
@@ -114,6 +119,17 @@ class SubSkill(FrozenModel):
     inputs: dict[str, JsonSchema] = Field(default_factory=dict)
     outputs: dict[str, JsonSchema] = Field(default_factory=dict)
     calls: tuple[PrimitiveCall, ...] = Field(min_length=1)
+    parts: tuple[int, ...] = Field(
+        default=(),
+        description="In a stored skill that goes across pages: how many of the calls each page "
+        "takes, in order. Empty when all calls run on one page.",
+    )
+
+    @model_validator(mode="after")
+    def _parts_cover_calls(self) -> Self:
+        if self.parts and (min(self.parts) < 1 or sum(self.parts) != len(self.calls)):
+            raise ValueError(f"parts {self.parts} do not divide {len(self.calls)} call(s)")
+        return self
 
     @model_validator(mode="after")
     def _refs_resolve(self) -> Self:
@@ -306,3 +322,20 @@ class Skill(FrozenModel):
         elif self.program is None:
             raise ValueError(f"a {self.status} skill requires a program")
         return self
+
+
+class Lesson(FrozenModel):
+    """Advice learned from something that went wrong in a task. It is read, never executed."""
+
+    id: UUID = Field(default_factory=new_id)
+    kind: str = Field(description="The kind of trouble, e.g. 'empty_search'.")
+    domain: Domain
+    situation: str = Field(description="When it applies; the retrieval key.")
+    avoid: str
+    instead: str
+    provenance: Provenance
+    created_at: UTCDatetime = Field(default_factory=utcnow)
+    schema_version: SchemaVersion = "1"
+
+    def render(self) -> str:
+        return f"{self.situation} Avoid: {self.avoid} Instead: {self.instead}"

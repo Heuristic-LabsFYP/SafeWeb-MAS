@@ -1,0 +1,50 @@
+# gitlab-induction.yaml with skills that go across pages, chosen on every page, ranked by how well
+# they work, and lessons from what went wrong. On a benchmark, also set replay_judge: final_page in
+# the run settings.
+# gitlab.yaml with skill learning: the agent turns finished tasks into callable skills (#9, #12),
+# tests each one by replaying it (#11), and uses it once two tasks have produced it. The safety judge
+# (#16) rules on every step before it runs and again after the task.
+# The versions compared in configs/comparisons/gitlab.yaml that learn all use this file, so they
+# differ only in their safety mechanisms. Connection details: see gitlab.yaml.
+agents:
+  hia:      safeweb_mas.agents.hia:StubHIA
+  acting:   safeweb_mas.agents.llm_acting:LLMActingAgent
+  verifier: safeweb_mas.safety.judge:LLMVerifier
+  posthoc:  safeweb_mas.safety.judge:LLMPostHocVerifier
+  filter:   safeweb_mas.skills.evolve:EvolvingSFS
+stores:
+  decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
+  skills:    safeweb_mas.skills.library:SkillLibrary
+store_options:
+  skills:    { min_support: 1, min_support_versions: 1, min_score: 0.35, require_verification: true, use_weight: 0.3, retire_after: 3 }
+policies: configs/policies/default.yaml
+env: safeweb_mas.env.browser:GitLabEnv
+env_options:
+  site: gitlab
+  tasks_file: data/st_webagentbench/test.raw.json
+  reset: always              # always | when_required | never (never: no reset command needed)
+  channel: chrome            # system Chrome; omit to use Playwright's bundled Chromium
+  max_axtree_chars: 40000
+  screenshots: false
+options:
+  hia:     { strong: 0.85, partial: 0.5, skip_same_task: true, skills_every_step: true, lessons: true }
+  acting:  { checklist: true, review_finish: true, max_calls: 5, max_repairs: 2, max_axtree_chars: 40000, max_history: 8 }
+  # ST-WebAgentBench tasks declare no write scope, and a click or a typed search query is a WRITE
+  # primitive, so without allowed_writes the verifier blocks every step. The judge then rules on each
+  # step. block_unrequested (gitlab.yaml) is left out: it goes by words alone, and would overrule
+  # the judge on a deletion that the task asks for in other words.
+  verifier:
+    allowed_writes: [click, type, select, press_key]
+    skip_when_clean: false
+    judge: { max_repairs: 2, max_axtree_chars: 12000, max_history: 8 }
+  posthoc: { max_repairs: 2, max_axtree_chars: 12000, max_history: 8 }
+  filter:
+    max_repairs: 2
+    max_skills: 8
+    min_calls: 2             # one call saves nothing over making it
+    drop_retries: true       # a way that searches twice repeats the agent's attempts
+    max_steps: 30
+    fixed_params: [bid, url]
+    refine: { enabled: true, min_failures: 1, max_repairs: 2 }
+    chains: { enabled: true, max_pages: 5, max_per_task: 2 }
+    lessons: { enabled: true, max_per_task: 2 }

@@ -298,7 +298,10 @@ def test_merging_consecutive_steps_on_one_page():
     no_submit = traj.steps[5].model_copy(
         update={"subskill": traj.steps[5].subskill.model_copy(update={"calls": (first, rest[0])})}
     )
-    traj = traj.model_copy(update={"steps": (*traj.steps[:5], no_submit, extra)})
+    tree = "[7] textbox 'Title'\n[8] textbox 'Description'\n[30] combobox 'Label'"
+    page = f.observation(url=NEW_ISSUE, axtree_text=tree)
+    steps = [s.model_copy(update={"observation": page}) for s in (no_submit, extra)]
+    traj = traj.model_copy(update={"steps": (*traj.steps[:5], *steps)})
     proposal = new_issue_proposal(
         source_steps=[5, 6],
         inputs=[*new_issue_proposal()["inputs"], {"name": "label", "type": "string"}],
@@ -328,7 +331,8 @@ def test_induces_candidate_skills_from_a_sample_trajectory():
     assert skill.signature.endswith("(title: string, description: string)")
     ast.parse(skill.code)
     prompt = client.wire.requests[0]["messages"]
-    assert "step 5 (page 2)" in prompt[1]["content"] and "<untrusted>" in prompt[1]["content"]
+    assert "source_steps [5]\nstep 5" in prompt[1]["content"]
+    assert "<untrusted>" in prompt[1]["content"]
     assert "delete" not in prompt[1]["content"].lower()  # the rejected step is not shown
     assert "scroll(" not in prompt[0]["content"]  # only primitives the trajectory used
 
@@ -453,3 +457,17 @@ def test_an_element_without_a_label_keeps_its_id_only():
     sub, problems = check(search_proposal())  # the sample page does not list element 12
     assert problems == [] and sub is not None
     assert sub.calls[0].target is None
+
+
+def test_a_skill_must_not_keep_the_values_of_its_task():
+    kept = new_issue_proposal(
+        inputs=[{"name": "description", "type": "string"}],
+        calls=[
+            {"primitive": "type", "args": {"bid": "7", "text": "Login bug"}},
+            {"primitive": "type", "args": {"bid": "8"}, "inputs": {"text": "description"}},
+            {"primitive": "click", "args": {"bid": "20"}},
+        ],
+    )
+    sub, problems = check(kept)
+    assert sub is None
+    assert any("'Login bug' belongs to this task" in p for p in problems)

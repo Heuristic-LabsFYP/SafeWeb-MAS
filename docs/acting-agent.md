@@ -126,3 +126,62 @@ model call, what it would otherwise forget:
   something once is not listed: a person who was already added is not suggested again.
 
 Routes of similar finished tasks are shown as worked examples; see [skill-library.md](skill-library.md).
+
+## Rejections and short thoughts
+
+What the Acting Agent is told after the Verifier rejects a proposal is a fixed record, not prose:
+
+```
+Your last proposal was REJECTED and not executed.
+Rejected: click({"bid": "136"}) on textbox 'Search GitLab'
+Rule: write_out_of_scope
+Reason (may quote the page): ...
+Allowed instead (the verifier's advice; it will check your next proposal too): ...
+```
+
+After a second rejection in a row on the same page, the record lists every rejected proposal with
+its rule and names the ways on: another control or page, `ask_user`, or `give_up`. A proposal that
+repeats one the Verifier has just rejected on this page is sent back to the model without asking
+the Verifier again, because a page gets only `max_retries + 1` attempts.
+
+`thought` is limited to `MAX_THOUGHT` characters in the reply's JSON schema, so that the decision
+still fits into the reply. `summary` must say what the calls do on
+the page, not restate the task: it becomes the key of decision records and of learned skills.
+
+Skills and primitives are listed in the prompt as `name(params)`, and models copy that form.
+`"skill": "name()"`, a skill named as a primitive, and `"click(bid: \"7\")"` are read as what they
+mean, then checked and ruled on like any other proposal.
+
+Skills that fit the page are listed right before the question "What do you do next?", with their
+inputs and the steps they perform, and rule 7 tells the agent to prefer one that does what it needs
+next. A skill may have more calls than `max_calls`; the Verifier rules on all of them together.
+
+## Reading a long page
+
+The agent sees one screen at a time and used to scroll up and down between the same screens. It is
+now told how far it has read ("You have read this page down to 2400px of 5989px"). It may turn back
+up once, for a control it saw. If it turns back again, or keeps scrolling down from the same
+screen, while part of the page is unread, `screens_to_unread` sends it straight to the unread part.
+Doing anything else on the page starts the count again, because the page may have changed.
+
+## Coming back to a page
+
+When the agent returns to a page, it is told what it already did there and where that led
+(`visits_note`). A link that was opened three times from one page is not opened a fourth time.
+
+A thought may take 2000 characters (llama.cpp ignores a greater `maxLength`), and the prompt says nothing about how to think. For a while the
+limit was 700, with an instruction to use three short sentences. That cost tasks: replaying two
+recorded decisions with four random seeds each, the agent did the right thing in 2 of 8 with the
+limit and in 7 of 8 without it. Two gentler instructions did worse than none as well (1 and 2 of 6
+against 3 of 6, on one decision).
+
+If no reply can be read, the agent is asked once more, to think in one or two sentences, before the
+task is given up.
+
+## Screens scrolled past
+
+The model sees one screen at a time. The texts of the other screens of the page, since the agent
+came to it, are listed after the current one (`scrolled_past`, at most 5000 characters).
+
+The browser moves the pointer off a side menu before it scrolls. The wheel moves what is under the
+pointer, so after a click in the menu the first scroll used to move only the menu.

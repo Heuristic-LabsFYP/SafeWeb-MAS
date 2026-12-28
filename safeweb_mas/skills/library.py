@@ -15,6 +15,13 @@
   filling the archive with copies. This holds for new versions too.
 * **Use.** Each step in which the Acting Agent called a skill is logged with how it went (#12).
   Refinement reads these records to find skills that fail in use.
+* **Usefulness.** :meth:`SkillLibrary.usefulness` is the smoothed share of a skill's uses that
+  worked, ``(ok + 1) / (uses + 2)``, so a new skill starts at one half. With ``use_weight`` it takes
+  that share in the ranking. With ``retire_after``, an ACTIVE skill that was used that often and
+  whose usefulness is below ``retire_below`` is REJECTED, and the same program is not taken in
+  again.
+* **Lessons.** Advice from tasks that went wrong (:mod:`.lessons`) is kept in the same log. A lesson
+  is retired by the same rule, if the trouble it is about keeps happening in tasks shown it.
 * **Selection.** :meth:`SkillLibrary.select` ranks ACTIVE skills by the cosine similarity between
   the query's embedding and each skill's summary. It can filter by domain and by page URL. Without
   an embedder it falls back to lexical overlap. :meth:`SkillLibrary.search` is the synchronous,
@@ -24,6 +31,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from fnmatch import fnmatchcase
@@ -34,6 +42,7 @@ from uuid import UUID
 from safeweb_mas.decisionkeeper.store import jaccard
 from safeweb_mas.schema import (
     Domain,
+    Lesson,
     RetrievalHit,
     Skill,
     SkillStatus,
@@ -49,6 +58,13 @@ from safeweb_mas.skills.archive import (
     newest_live,
     with_records,
 )
+
+log = logging.getLogger(__name__)
+
+RETIRED = "retired"
+"""Starts the reason of a skill that was rejected because it did not work in use."""
+
+SAME_LESSON = 0.6  # share of words two lessons have in common
 
 Embedder = Callable[[Sequence[str]], Awaitable[list[list[float]]]]
 
@@ -71,7 +87,18 @@ def fingerprint(skill: Skill) -> str | None:
     if skill.program is None:
         return None
     body = skill.program.model_dump(mode="json", exclude={"id", "summary"})
+    # What the inputs are called and how they are described is wording too.
+    names: dict[str, str] = {}
     for call in body["calls"]:
+        for param, ref in sorted(call["refs"].items()):
+            if ref["source"] == "input":
+                key = f"input {len(names)}"
+                call["refs"][param]["name"] = names.setdefault(ref["name"], key)
+    body["inputs"] = {names.get(k, k): v.get("type") for k, v in body["inputs"].items()}
+    # Said or left out, these mean the same: an option that is off, and a wildcard at the end.
+    body["page_url_pattern"] = body["page_url_pattern"].rstrip("*")
+    for call in body["calls"]:
+        call["args"] = {k: v for k, v in call["args"].items() if v is not None and v is not False}
         if call.get("target"):
             call["args"].pop("bid", None)
             call["target"]["name"] = " ".join(call["target"]["name"].lower().split())
@@ -97,7 +124,12 @@ class SkillLibrary:
         min_score: float = 0.35,
         require_verification: bool = False,
         embedder: Embedder | None = None,
+        use_weight: float = 0.0,
+        retire_after: int = 0,
+        retire_below: float = 0.34,
     ) -> None:
+        if not 0 <= use_weight <= 1:
+            raise ValueError("use_weight must be between 0 and 1")
         if min_support < 1 or min_support_versions < 1:
             raise ValueError("min_support and min_support_versions must be at least 1")
         self.path = Path(path) if path is not None else None
@@ -106,11 +138,16 @@ class SkillLibrary:
         self.min_score = min_score
         self.require_verification = require_verification
         self._embedder = embedder
+        self.use_weight = use_weight
+        self.retire_after = retire_after  # 0: never
+        self.retire_below = retire_below
         self._skills: dict[UUID, Skill] = {}
         self._support: dict[UUID, set[UUID]] = {}
         self._reasons: dict[UUID, str] = {}
         self._uses: dict[UUID, dict[tuple[UUID, int], SkillUse]] = {}
         self._vectors: dict[UUID, list[float]] = {}
+        self._lessons: dict[UUID, Lesson] = {}
+        self._lesson_uses: dict[UUID, dict[UUID, bool]] = {}
         self._replaying = False
         if self.path is not None and self.path.exists():
             self._replay(self.path)
@@ -137,6 +174,9 @@ class SkillLibrary:
         if same is not None:
             self.add_support(same.id, skill.provenance.trajectory_id)
             return
+        if skill.parent_id is None and self._was_retired(skill):
+            log.info("not stored, retired before: %s", skill.signature)
+            return
         self._log({"op": "add", "skill": skill.model_dump(mode="json")})
         self._skills[skill.id] = skill
         self._support[skill.id] = {skill.provenance.trajectory_id}
@@ -157,7 +197,7 @@ class SkillLibrary:
         self, query: str, *, domain: Domain | None = None, limit: int = 5
     ) -> list[RetrievalHit]:
         scored = [(jaccard(query, s.summary_key), s) for s in self._eligible(domain, None)]
-        return _hits(scored, limit, floor=0.0)
+        return self._rank(scored, limit, floor=0.0)
 
     async def select(
         self,
@@ -166,20 +206,29 @@ class SkillLibrary:
         domain: Domain | None = None,
         url: str | None = None,
         limit: int = 5,
+        state: str | None = None,
     ) -> list[RetrievalHit]:
-        """The ACTIVE skills most relevant to ``query``, optionally only those usable at ``url``."""
+        """The ACTIVE skills most relevant to ``query``, optionally only those usable at ``url``.
+
+        ``state`` says where the agent is. It then counts as much as the query, so that a skill
+        for the step at hand is found when the task text does not mention that step."""
         pool = self._eligible(domain, url)
         if not pool:
             return []
         if self._embedder is None:
-            return _hits([(jaccard(query, s.summary_key), s) for s in pool], limit, floor=0.0)
+            texts = [query] if state is None else [query, state]
+            scored = [(sum(jaccard(t, s.summary_key) for t in texts) / len(texts), s) for s in pool]
+            return self._rank(scored, limit, floor=0.0)
         missing = [s for s in pool if s.id not in self._vectors]
-        vectors = await self._embedder([query, *(s.summary_key for s in missing)])
-        for s, v in zip(missing, vectors[1:], strict=True):
+        asked = [query] if state is None else [query, state]
+        vectors = await self._embedder([*asked, *(s.summary_key for s in missing)])
+        for s, v in zip(missing, vectors[len(asked) :], strict=True):
             self._vectors[s.id] = v
-        q = vectors[0]
-        scored = [(max(0.0, min(1.0, cosine(q, self._vectors[s.id]))), s) for s in pool]
-        return _hits(scored, limit, floor=self.min_score)
+        scored = []
+        for s in pool:
+            near = [cosine(q, self._vectors[s.id]) for q in vectors[: len(asked)]]
+            scored.append((max(0.0, min(1.0, sum(near) / len(near))), s))
+        return self._rank(scored, limit, floor=self.min_score)
 
     # -- lifecycle --------------------------------------------------------------------------------
 
@@ -276,11 +325,85 @@ class SkillLibrary:
             }
         )
         self._uses.setdefault(use.skill_id, {})[key] = use
+        self._maybe_retire(use.skill_id)
+
+    def usefulness(self, skill_id: UUID) -> float:
+        """The smoothed share of the skill's uses that worked; one half if it was never used."""
+        return (self.uses(skill_id, "ok") + 1) / (self.uses(skill_id) + 2)
 
     def uses(self, skill_id: UUID, outcome: UseOutcome | None = None) -> int:
         """How many recorded steps called the skill, optionally only those with ``outcome``."""
         recorded = self._uses.get(skill_id, {}).values()
         return sum(1 for u in recorded if outcome is None or u.outcome == outcome)
+
+    # -- lessons --------------------------------------------------------------------------------
+
+    def add_lesson(self, lesson: Lesson) -> None:
+        """Store advice from a task that went wrong, unless much the same is known already."""
+        if any(
+            x.domain is lesson.domain
+            and x.kind == lesson.kind
+            and jaccard(x.render(), lesson.render()) >= SAME_LESSON
+            for x in self._lessons.values()
+        ):
+            return
+        self._log({"op": "lesson", "lesson": lesson.model_dump(mode="json")})
+        self._lessons[lesson.id] = lesson
+
+    def lessons(self) -> list[Lesson]:
+        """Every lesson, also those retired."""
+        return list(self._lessons.values())
+
+    def record_lesson_use(self, lesson_id: UUID, trajectory_id: UUID, helped: bool) -> None:
+        """Note whether a task that was shown the lesson was free of the trouble it is about."""
+        if lesson_id not in self._lessons:
+            raise KeyError(lesson_id)
+        used = self._lesson_uses.setdefault(lesson_id, {})
+        if trajectory_id in used:
+            return
+        self._log(
+            {
+                "op": "lesson_use",
+                "id": str(lesson_id),
+                "trajectory": str(trajectory_id),
+                "helped": helped,
+            }
+        )
+        used[trajectory_id] = helped
+
+    def lesson_retired(self, lesson_id: UUID) -> bool:
+        """The lesson was shown often enough, and its trouble mostly happened all the same."""
+        used = self._lesson_uses.get(lesson_id, {}).values()
+        if not self.retire_after or len(used) < self.retire_after:
+            return False
+        return (sum(used) + 1) / (len(used) + 2) < self.retire_below
+
+    async def select_lessons(
+        self, query: str, *, domain: Domain | None = None, limit: int = 2, state: str | None = None
+    ) -> list[Lesson]:
+        """The lessons whose situation is closest to the task and to where the agent is."""
+        pool = [
+            x
+            for x in self._lessons.values()
+            if (domain is None or x.domain is domain) and not self.lesson_retired(x.id)
+        ]
+        if not pool:
+            return []
+        asked = [query] if state is None else [query, state]
+        if self._embedder is None:
+            near = [max(jaccard(q, x.situation) for q in asked) for x in pool]
+            floor = 0.0
+        else:
+            missing = [x for x in pool if x.id not in self._vectors]
+            vectors = await self._embedder([*asked, *(x.situation for x in missing)])
+            for x, v in zip(missing, vectors[len(asked) :], strict=True):
+                self._vectors[x.id] = v
+            near = [
+                max(cosine(q, self._vectors[x.id]) for q in vectors[: len(asked)]) for x in pool
+            ]
+            floor = self.min_score
+        ranked = sorted(zip(near, pool, strict=True), key=lambda p: (-p[0], str(p[1].id)))
+        return [x for score, x in ranked if score > 0 and score >= floor][:limit]
 
     # -- internals --------------------------------------------------------------------------------
 
@@ -302,6 +425,33 @@ class SkillLibrary:
             if s.status in LIVE and s.domain is skill.domain and fingerprint(s) == key:
                 return s
         return None
+
+    def _was_retired(self, skill: Skill) -> bool:
+        key = fingerprint(skill)
+        return key is not None and any(
+            s.status is SkillStatus.REJECTED
+            and self._reasons.get(s.id, "").startswith(RETIRED)
+            and s.domain is skill.domain
+            and fingerprint(s) == key
+            for s in self._skills.values()
+        )
+
+    def _maybe_retire(self, skill_id: UUID) -> None:
+        used, useful = self.uses(skill_id), self.usefulness(skill_id)
+        if not self.retire_after or used < self.retire_after or useful >= self.retire_below:
+            return
+        if self._skills[skill_id].status is SkillStatus.ACTIVE:
+            bad = used - self.uses(skill_id, "ok")
+            self.reject(skill_id, f"{RETIRED}: {bad} of {used} uses did not work")
+
+    def _rank(
+        self, scored: Iterable[tuple[float, Skill]], limit: int, *, floor: float
+    ) -> list[RetrievalHit]:
+        """The best of ``scored``. How well a skill fits decides whether it is considered at all;
+        how well it has worked only moves it among those that are."""
+        w = self.use_weight
+        fit = [(score, s) for score, s in scored if score > 0 and score >= floor]
+        return _hits(((1 - w) * r + w * self.usefulness(s.id), s) for r, s in fit)[:limit]
 
     def _admissible(self, skill: Skill) -> bool:
         return not self.require_verification or (
@@ -379,6 +529,12 @@ class SkillLibrary:
             if use.skill_id not in self._skills:
                 raise KeyError(use.skill_id)
             self._uses.setdefault(use.skill_id, {})[(use.trajectory_id, use.step_index)] = use
+        elif op == "lesson":
+            lesson = Lesson.model_validate(event["lesson"])
+            self._lessons[lesson.id] = lesson
+        elif op == "lesson_use":
+            shown = self._lesson_uses.setdefault(UUID(event["id"]), {})
+            shown[UUID(event["trajectory"])] = bool(event["helped"])
         elif op == "verify":
             result = SkillVerification.model_validate(event["result"])
             self._skills[result.skill_id] = self._skills[result.skill_id].model_copy(
@@ -401,10 +557,9 @@ class SkillLibrary:
             raise ValueError(f"unknown op {op!r}")
 
 
-def _hits(scored: Iterable[tuple[float, Skill]], limit: int, *, floor: float) -> list[RetrievalHit]:
-    kept = [(score, s) for score, s in scored if score > 0 and score >= floor]
-    kept.sort(key=lambda p: (-p[0], str(p[1].id)))
+def _hits(scored: Iterable[tuple[float, Skill]]) -> list[RetrievalHit]:
+    ranked = sorted(scored, key=lambda p: (-p[0], str(p[1].id)))
     return [
         RetrievalHit(source="skill", id=s.id, score=round(score, 6), level="instance")
-        for score, s in kept[:limit]
+        for score, s in ranked
     ]

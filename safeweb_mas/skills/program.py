@@ -77,9 +77,61 @@ def instantiate(sub: SubSkill, values: Mapping[str, Any]) -> tuple[PrimitiveCall
     return tuple(calls)
 
 
+def split(parts: Sequence[int], calls: Sequence[PrimitiveCall]) -> list[tuple[PrimitiveCall, ...]]:
+    """``calls`` divided over the pages of a skill; one page if it has no ``parts``."""
+    out, at = [], 0
+    for n in parts or (len(calls),):
+        out.append(tuple(calls[at : at + n]))
+        at += n
+    return out
+
+
+def parts_of(sub: SubSkill) -> list[SubSkill]:
+    """The program of each page of ``sub``, with the inputs that page uses."""
+    if not sub.parts:
+        return [sub]
+    out = []
+    for calls in split(sub.parts, sub.calls):
+        used = {r.name for c in calls for r in c.refs.values() if isinstance(r, InputRef)}
+        inputs = {k: v for k, v in sub.inputs.items() if k in used}
+        out.append(sub.model_copy(update={"calls": calls, "inputs": inputs, "parts": ()}))
+    return out
+
+
 # -- targets: the elements a stored skill acts on, by name ---------------------------------------
 
 _LINE = re.compile(r"^\s*\[([^\]\s]+)\] (\w+)(?: '((?:[^'\\]|\\.|'(?!,|$))*)')?", re.MULTILINE)
+
+
+_STATE = re.compile(r"\bchecked=['\"]?(true|false)")
+TOGGLES = frozenset({"checkbox", "switch", "radio"})
+"""Roles whose click sets a value in a form and leaves the page as it is."""
+
+
+def element_role(tree: str, bid: object) -> tuple[str, str] | None:
+    """The role and label of element ``bid``; None if it is not in ``tree``."""
+    for found, role, name in _LINE.findall(tree):
+        if found == str(bid):
+            return role, " ".join(name.split())
+    return None
+
+
+def is_toggle(call: PrimitiveCall, tree: str) -> bool:
+    """``call`` clicks a checkbox, switch or radio button of the page of ``tree``."""
+    found = element_role(tree, call.args.get("bid")) if call.primitive == "click" else None
+    return found is not None and found[0] in TOGGLES
+
+
+def _checked(tree: str, bid: object) -> bool | None:
+    for line in tree.splitlines():
+        if line.strip().startswith(f"[{bid}] "):
+            state = _STATE.findall(line)
+            return None if not state else state[-1] == "true"
+    return None
+
+
+def _state_fits(tree: str, bid: object, target: ElementTarget) -> bool:
+    return target.checked is None or _checked(tree, bid) is target.checked
 
 
 def _same_name(a: str, b: str) -> bool:
@@ -111,6 +163,8 @@ def with_targets(sub: SubSkill, source: Sequence[PrimitiveCall], trees: Sequence
     calls = []
     for call, src, tree in zip(sub.calls, source, trees, strict=True):
         target = element_target(tree, src.args["bid"]) if "bid" in src.args else None
+        if target is not None and is_toggle(src, tree):
+            target = target.model_copy(update={"checked": _checked(tree, src.args["bid"])})
         calls.append(call.model_copy(update={"target": target}))
     return sub.model_copy(update={"calls": tuple(calls)})
 
@@ -133,7 +187,12 @@ def retarget(
             continue
         found = find_target(tree, target)
         label = f"{target.role} {target.name!r}"
-        if str(call.args["bid"]) in found:
+        bid = str(call.args["bid"])
+        bid = bid if bid in found or len(found) != 1 else found[0]
+        if bid in found and not _state_fits(tree, bid, target):
+            now = "checked" if _checked(tree, bid) else "not checked"
+            problems.append(f"call {i}: {label} is {now} already")
+        elif str(call.args["bid"]) in found:
             out.append(call)
         elif len(found) == 1:
             out.append(call.model_copy(update={"args": {**call.args, "bid": found[0]}}))
@@ -146,12 +205,19 @@ def retarget(
 
 def fits_page(sub: SubSkill, tree: str) -> bool:
     """Whether every named element of ``sub`` is on the page of ``tree``, exactly once or under
-    its recorded id."""
-    for call in sub.calls:
+    its recorded id, and every checkbox it clicks is in the state it was learned in.
+
+    Of a skill that goes across pages, only the first page can be compared."""
+    for call in split(sub.parts, sub.calls)[0]:
         if call.target is None:
             continue
         found = find_target(tree, call.target)
-        if not (len(found) == 1 or str(call.args.get("bid")) in found):
+        bid = str(call.args.get("bid"))
+        if bid not in found:
+            if len(found) != 1:
+                return False
+            bid = found[0]
+        if not _state_fits(tree, bid, call.target):
             return False
     return True
 

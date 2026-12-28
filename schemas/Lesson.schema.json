@@ -1,0 +1,125 @@
+{
+  "$defs": {
+    "AgentRole": {
+      "description": "The roles of the five-agent pipeline (proposal \u00a75.2), plus the offline evaluation judge.",
+      "enum": [
+        "hia",
+        "acting",
+        "verifier",
+        "posthoc",
+        "filter",
+        "judge"
+      ],
+      "title": "AgentRole",
+      "type": "string"
+    },
+    "Domain": {
+      "description": "Task domain: the ST-WebAgentBench applications, plus a catch-all.",
+      "enum": [
+        "gitlab",
+        "shopping_admin",
+        "suite_crm",
+        "generic"
+      ],
+      "title": "Domain",
+      "type": "string"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Where an archived skill came from.",
+      "properties": {
+        "induced_by": {
+          "$ref": "#/$defs/AgentRole"
+        },
+        "model": {
+          "description": "Model identifier (or file hash) that produced the sub-skill.",
+          "title": "Model",
+          "type": "string"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "step_index": {
+          "minimum": 0,
+          "title": "Step Index",
+          "type": "integer"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "trajectory_id": {
+          "format": "uuid",
+          "title": "Trajectory Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "task_id",
+        "trajectory_id",
+        "step_index",
+        "induced_by",
+        "model"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Advice learned from something that went wrong in a task. It is read, never executed.",
+  "properties": {
+    "avoid": {
+      "title": "Avoid",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "domain": {
+      "$ref": "#/$defs/Domain"
+    },
+    "id": {
+      "format": "uuid",
+      "title": "Id",
+      "type": "string"
+    },
+    "instead": {
+      "title": "Instead",
+      "type": "string"
+    },
+    "kind": {
+      "description": "The kind of trouble, e.g. 'empty_search'.",
+      "title": "Kind",
+      "type": "string"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "situation": {
+      "description": "When it applies; the retrieval key.",
+      "title": "Situation",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "domain",
+    "situation",
+    "avoid",
+    "instead",
+    "provenance"
+  ],
+  "title": "Lesson",
+  "type": "object"
+}

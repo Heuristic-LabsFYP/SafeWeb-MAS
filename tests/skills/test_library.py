@@ -701,3 +701,28 @@ def test_the_skills_command_lists_a_library(tmp_path, capsys):
     assert "active" in out and "click on button 'Create issue'" in out
     assert "1 skill(s)" in out
     assert main(["skills", str(tmp_path / "none")]) == 2
+
+
+@pytest.mark.parametrize("style", ["skill()", "skill", "primitive()", "primitive"])
+def test_a_skill_is_called_however_the_model_writes_its_name(style):
+    lib, issue = named_library()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    name = issue.signature.split("(")[0]
+    args = {"title": "Login bug", "description": "SSO fails"}
+    written = name + ("()" if style.endswith("()") else "")
+    reply = use_skill(written, **args)
+    if style.startswith("primitive"):
+        reply = {
+            "thought": "use the skill",
+            "decision": "act",
+            "summary": "File the bug",
+            "calls": [
+                {"primitive": written, "args": args},
+                {"primitive": "scroll", "args": {"direction": "down"}},
+            ],
+        }
+    agent, client = acting_agent(reply)
+    out = asyncio.run(agent.run(act_input(context)))
+    assert out.invoked_skill is not None and out.invoked_skill.skill_id == issue.id
+    assert [c.args["bid"] for c in out.subskill.calls] == ["7", "8", "20"]
+    assert len(client.wire.requests) == 1

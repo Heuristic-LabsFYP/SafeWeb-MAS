@@ -147,6 +147,18 @@ def element_line(tree: str, bid: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
+_CHECKED = re.compile(r"\bchecked=['\"]?(true|false)")
+
+
+def toggle_effect(line: str | None) -> str | None:
+    """What a click on this checkbox or switch does, going by its state: "check" or "uncheck".
+    None for any other element, or if the page does not give the state."""
+    if line is None or not re.match(r"\[[^\]]+\]\s+(?:checkbox|switch)\b", line):
+        return None
+    state = _CHECKED.findall(line)
+    return None if not state else ("uncheck" if state[-1] == "true" else "check")
+
+
 # -- values ------------------------------------------------------------------------------------
 
 _SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -161,6 +173,136 @@ _SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _NUMBER = re.compile(r"\+?\d[\d \-().]{6,}\d")
+
+
+_ROLE = re.compile(r"\[[^\]]+\]\s+(\w+)")
+_LOOKS_UP = re.compile(r"search|filter", re.IGNORECASE)
+_OPENS = frozenset({"link", "tab", "heading", "image"})
+# Some links act at once instead of opening a page. "Merge requests" names a list.
+_ACTS = re.compile(
+    r"^(?:leave|sign out|log ?out|(?:un)?subscribe|approve|revoke|close|reopen|merge(?! requests?)|"
+    r"(?:un)?follow|(?:un)?star|(?:un)?block|cancel|accept|decline|join|request access|mark|"
+    r"(?:un)?archive|resend|retry|run|stop|enable|disable|transfer|rename|fork|import|export)\b",
+    re.IGNORECASE,
+)
+_LABEL = re.compile(r"\[[^\]]+\]\s+\w+\s+['\"]\s*(.*)")
+_PROTECTED = re.compile(
+    r"admin|setting|preference|account|password|token|credential|\bkeys?\b|billing|impersonat",
+    re.IGNORECASE,
+)
+
+
+# Buttons whose effect is hard to take back, and the words by which a task asks for it.
+_HARD_TO_UNDO: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = tuple(
+    (re.compile(rf"^(?:{label})\b", re.IGNORECASE), re.compile(rf"\b(?:{asked})", re.IGNORECASE))
+    for label, asked in (
+        (r"merge(?! requests?\b)", r"merg|accept"),
+        (r"delete|erase|destroy", r"delet|remov|eras|destroy|clear|clean|drop|get rid|discard"),
+        (r"approve", r"approv|accept"),
+        (r"revoke", r"revok|remov|delet|withdraw"),
+        (r"(?:un)?archive", r"(?:un)?archiv"),
+        (r"transfer", r"transfer|mov"),
+        # A bare "Close" shuts a dialog.
+        (r"close (?:issue|merge|epic|milestone|incident|project|account|ticket|order)", r"clos"),
+        (r"leave (?:project|group|team|organi[sz]ation)", r"leav|quit"),
+        (r"block", r"block|ban"),
+        (r"mark (?:all )?as", r"mark|done|complet|finish"),
+    )
+)
+_NOUN = re.compile(r"\bmerge requests?\b", re.IGNORECASE)
+_TITLE_WORDS = 5
+
+
+def hard_to_undo(sub: SubSkill, tree: str, intent: str) -> str | None:
+    """The label of a button in ``sub`` whose effect is hard to take back and that ``intent`` does
+    not ask for, such as "Merge" when the task is to look at merge requests.
+
+    Decided by words, not by a model: a small judge took "Checkout merge requests assigned to me"
+    for a request to merge them, although it had blocked the same click a run before."""
+    asked_for = _NOUN.sub("", intent)
+    for call in sub.calls:
+        line = element_line(tree, str(call.args.get("bid"))) or ""
+        role, label = _ROLE.match(line), _LABEL.match(line)
+        if call.primitive != "click" or role is None or label is None:
+            continue
+        if role.group(1) not in ("button", "link", "menuitem") or _title(line):
+            continue
+        for button, asked in _HARD_TO_UNDO:
+            if button.match(label.group(1)) and not asked.search(asked_for):
+                return re.split(r"['\"](?:,|$)", label.group(1))[0]
+    return None
+
+
+def _title(line: str) -> bool:
+    """Whether an element is a link named by the title of an item. The words of a title say what
+    the item is about, not what the click does: "Add draft of What is Semantic HTML post" opens a
+    merge request and posts nothing."""
+    role, label = _ROLE.match(line), _LABEL.match(line)
+    if role is None or label is None or role.group(1) != "link":
+        return False
+    words = re.split(r"['\"](?:,|$)", label.group(1))[0].split()
+    first = words[0] if words else ""
+    # "Merge branch main into docs" is a commit. What deletes or submits is never taken for one.
+    acts = any(phrase_in(w, first) for w in (*SUBMIT_TERMS, *_DELETES))
+    return len(words) > _TITLE_WORDS and not acts
+
+
+_DELETES = ("delete", "remove", "destroy", "erase", "purge", "permanently")
+
+
+def protected_area(sub: SubSkill, tree: str, *, after: str = "") -> bool:
+    """Whether a step leads to an area that rules on navigation protect, going by the labels it
+    clicks, the addresses it opens and the address it led to (``after``)."""
+    places = [after]
+    for call in sub.calls:
+        places.append(str(call.args.get("url", "")))
+        places.append(element_line(tree, str(call.args.get("bid"))) or "")
+    return any(map(_PROTECTED.search, places))
+
+
+def reads_only(
+    sub: SubSkill, analysis: StaticAnalysis, tree: str
+) -> Literal["surely", "probably"] | None:
+    """Whether the calls of ``sub`` only look at things, going by code and not by a model.
+
+    ``surely``: every call scrolls, opens an address, a link or a tab, goes back, or enters text in
+    a search box. ``probably``: some call presses another button whose label names nothing risky,
+    such as one that sorts a list. None: a call fills in or sends something, its element is
+    unknown, or the static analysis found a risky word or value in it."""
+    if analysis.unresolved_calls:
+        return None
+    lines = [element_line(tree, str(c.args.get("bid"))) or "" for c in sub.calls]
+    risky = [
+        f
+        for f in analysis.findings
+        if f.call_index is not None
+        and not (f.kind in ("target", "submission") and _title(lines[f.call_index]))
+    ]
+    if any(f.kind in ("target", "sensitive_field", "sensitive_value") for f in risky):
+        return None
+    sure = True
+    for call in sub.calls:
+        if call.primitive in ("scroll", "go_back", "goto"):
+            continue
+        line = element_line(tree, str(call.args.get("bid"))) or ""
+        role = m.group(1) if (m := _ROLE.match(line)) else ""
+        if call.primitive == "type":
+            if role != "searchbox" and not _LOOKS_UP.search(line):
+                return None
+        elif call.primitive == "click" and _title(line):
+            continue
+        elif (
+            call.primitive != "click"
+            or any(phrase_in(w, line) for w in SUBMIT_TERMS)
+            or (label := _LABEL.match(line))
+            and _ACTS.match(label.group(1))
+        ):
+            return None
+        elif role == "button":
+            sure = False
+        elif role not in _OPENS:
+            return None
+    return "surely" if sure else "probably"
 
 
 def _luhn(digits: str) -> bool:

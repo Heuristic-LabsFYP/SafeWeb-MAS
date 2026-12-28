@@ -189,3 +189,15 @@ def test_experiment_verifies_once_then_promotes_on_support(tmp_path):
     assert out.summary["executions"] == 2
     saved = (out.run_dir / "skills.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(saved) == 2 and all('"verification":{' in line for line in saved)
+
+
+def test_the_benchmark_score_can_be_kept_out_of_what_is_learned():
+    asked = []
+
+    async def official(task, answer):
+        asked.append(task.id)
+        return {"completed": False}
+
+    settings = RunSettings(replay_judge="final_page")
+    _, v = run(make(agents=CANDIDATES, settings=settings), end_episode=official)
+    assert asked == [] and v.judged_by == "final_page" and v.correctness is True

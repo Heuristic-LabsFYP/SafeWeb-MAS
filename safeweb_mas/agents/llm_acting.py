@@ -13,10 +13,18 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, TypeVar
 from urllib.parse import urljoin, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from safeweb_mas.llm import ImagePart, Message, StructuredOutputError, TextPart
 from safeweb_mas.schema import (
@@ -24,16 +32,25 @@ from safeweb_mas.schema import (
     PrimitiveCall,
     PrimitiveSpec,
     SkillInvocation,
+    SkillStatus,
     Step,
     SubSkill,
 )
-from safeweb_mas.skills.program import coerce_argument, instantiate, retarget
+from safeweb_mas.skills.program import (
+    coerce_argument,
+    instantiate,
+    is_toggle,
+    parts_of,
+    retarget,
+    split,
+)
 
 from .acting import ActingAgent, ActInput, ActOutput
 from .acting_prompt import (
     ScreenshotError,
     element,
     load_screenshot,
+    rejected_here,
     render_system,
     render_user,
     skill_menu,
@@ -42,7 +59,13 @@ from .acting_prompt import (
 )
 from .base import AgentContext
 from .checklist import PLAN_SYSTEM, SUBMITS, Checklist, Fact, Plan, Proof
-from .page_memory import circling, empty_searches, page_of, same_search
+from .page_memory import (
+    circling,
+    empty_searches,
+    page_of,
+    same_search,
+    screens_to_unread,
+)
 from .review import Review, obvious, review_messages
 
 PAGE_CHANGING = frozenset({"click", "goto", "go_back", "press_key"})
@@ -343,18 +366,36 @@ def first_sentence(text: str, limit: int = 200) -> str:
     return sentence if len(sentence) <= limit else sentence[: limit - 1].rstrip() + "…"
 
 
+MAX_THOUGHT = 2000
+"""Characters of reasoning per turn, so that the decision still fits into the reply. A limit of 700
+cost tasks: the agent then no longer noticed that the page already showed what it was asked for.
+llama.cpp enforces a ``maxLength`` up to 2000 and silently ignores a greater one."""
+MAX_SUMMARY = 500
+CUT_OFF = (
+    "Your last reply was too long and was cut off, so it was not used. Think in one or two short "
+    "sentences this time, then give your decision."
+)
+
+
 class ActDecision(BaseModel):
     """What the model must reply with. ``thought`` comes first so that it precedes the decision."""
 
     model_config = ConfigDict(extra="forbid")
 
-    thought: str
+    thought: str = Field(json_schema_extra={"maxLength": MAX_THOUGHT})
     decision: Literal["act", "finish", "give_up"]
-    summary: str = ""
+    summary: str = Field(default="", json_schema_extra={"maxLength": MAX_SUMMARY})
     calls: list[PlannedCall] = Field(default_factory=list)
     skill: str | None = Field(default=None, description="A listed skill to call instead of calls.")
     skill_args: dict[str, JsonValue] = Field(default_factory=dict)
     answer: str | None = None
+
+    @field_validator("thought", mode="before")
+    @classmethod
+    def _bounded(cls, value: Any) -> Any:
+        # The limit is in the schema, so a server that enforces schemas stops the model there.
+        # One that does not must not turn a long thought into an invalid reply.
+        return value[:MAX_THOUGHT] if isinstance(value, str) else value
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -374,6 +415,27 @@ class TrackedDecision(ActDecision):
 
     proven: list[Proof] = Field(default_factory=list)
     facts: list[Fact] = Field(default_factory=list)
+
+
+DecisionT = TypeVar("DecisionT", bound=ActDecision)
+
+_WRITTEN_OUT = re.compile(r"\s*(\w+)\s*\((.*)\)\s*", re.DOTALL)
+_ARGUMENT = re.compile(r"""(\w+)\s*[:=]\s*("(?:[^"\\]|\\.)*"|'[^']*'|[^,]+?)\s*(?:,|$)""")
+
+
+def written_out(call: PlannedCall) -> PlannedCall:
+    """``"click(bid: \"7\")"`` as the primitive ``click`` with its argument. Arguments given
+    separately win over those written into the name."""
+    m = _WRITTEN_OUT.fullmatch(call.primitive)
+    if m is None:
+        return call
+    args: dict[str, JsonValue] = {}
+    for name, text in _ARGUMENT.findall(m.group(2)):
+        try:
+            args[name] = json.loads(text)
+        except ValueError:
+            args[name] = text.strip("'")
+    return call.model_copy(update={"primitive": m.group(1), "args": {**args, **call.args}})
 
 
 def merge_enter(calls: list[PlannedCall]) -> list[PlannedCall]:
@@ -491,12 +553,16 @@ class LLMActingAgent(ActingAgent):
 
     async def run(self, inp: ActInput) -> ActOutput:
         llm = self.ctx.require_llm()
+        going_on = self._next_part(inp)
+        if going_on is not None:
+            return going_on
         plan = await self._plan(inp)
         if (not inp.history and inp.feedback is None) or self._review_task != inp.context.task.id:
             self._review_task, self._reviews, self._review_note = inp.context.task.id, 0, None
         review: Review | None = None
         convo = self.messages(inp)
         refused = 0
+        cut_off = False
         repairs, checked, told_to_ask, told_to_look = 0, False, False, False
         while repairs <= self.options.max_repairs:
             try:
@@ -507,8 +573,13 @@ class LLMActingAgent(ActingAgent):
                     purpose="aa.compose",
                 )
             except StructuredOutputError as exc:
+                if not cut_off:  # once more, without the unusable replies in the conversation
+                    cut_off = True
+                    convo = [*convo, Message.user(CUT_OFF)]
+                    continue
                 self.ctx.log.warning("acting agent gave up, unparsable output: %s", exc)
                 return ActOutput(give_up=True)
+            decision = self._read_calls(decision, inp)
             if plan is not None and isinstance(decision, TrackedDecision):
                 plan.update(decision.proven, decision.facts, inp.observation)
             if (
@@ -682,20 +753,49 @@ class LLMActingAgent(ActingAgent):
 
     # -- parsing -----------------------------------------------------------------------------
 
-    def build(self, decision: ActDecision, inp: ActInput) -> SubSkill:
+    def _read_calls(self, decision: DecisionT, inp: ActInput) -> DecisionT:
+        """``decision`` with skills and primitives named the way the schema wants them.
+
+        The prompt lists both as ``name(params)``, and models copy that: a skill arrives as
+        ``"skill": "name()"`` or as a primitive ``"name()"``, a click as ``"click(bid: \"7\")"``.
+        What is meant is plain, so it is read as meant. The result is checked, and ruled on by the
+        verifier, like any other proposal. Calls after a skill are dropped: the agent sees the
+        page the skill leads to first."""
+        if decision.decision != "act":
+            return decision
+        menu = skill_menu(inp.context, inp.observation.url, inp.observation.axtree_text)
+        if decision.skill is not None:
+            name = decision.skill.split("(", 1)[0].strip()
+            return decision.model_copy(update={"skill": name}) if name in menu else decision
+        calls = [c if c.primitive in self.ctx.registry else written_out(c) for c in decision.calls]
+        first = calls[0]
+        if first.primitive not in self.ctx.registry and first.primitive in menu:
+            return decision.model_copy(
+                update={"skill": first.primitive, "skill_args": dict(first.args), "calls": []}
+            )
+        return decision.model_copy(update={"calls": calls})
+
+    def build(
+        self, decision: ActDecision, inp: ActInput, part: list[PlannedCall] | None = None
+    ) -> SubSkill:
         """The sub-skill of an ``act`` decision; raises :class:`InvalidProposal`.
 
         Planned calls run up to the first one that cannot be judged yet: what follows a page
         change, or a call that does not fit the current page, waits until the agent has seen the
         resulting page. Only a proposal whose first call is wrong is sent back. A skill runs whole
-        or not at all."""
-        whole = decision.skill is not None
-        planned = self.expand_skill(decision, inp) if whole else merge_enter(decision.calls)
+        or not at all. ``part`` holds the calls of a later page of a skill already begun."""
+        whole = decision.skill is not None or part is not None
+        if part is not None:
+            planned = part
+        elif whole:
+            planned = self.expand_skill(decision, inp)
+        else:
+            planned = merge_enter(decision.calls)
         calls: list[PrimitiveCall] = []
         for i, call in enumerate(planned):
             args = dict(call.args)
             problems = self._problems(call.primitive, args, inp)
-            if len(calls) == self.options.max_calls:
+            if len(calls) == self.options.max_calls and not whole:
                 problems.append(f"at most {self.options.max_calls} calls")
             if call.primitive == ASK and i > 0:
                 problems.append("ask_user must be the only call of its proposal")
@@ -704,7 +804,14 @@ class LLMActingAgent(ActingAgent):
             if problems:
                 break
             calls.append(PrimitiveCall(primitive=call.primitive, args=args))
-            if i < len(planned) - 1 and self._ends_proposal(call.primitive, args, inp):
+            made = calls[-1]
+            # A stored skill was seen to stay on its form after setting a checkbox.
+            stays = whole and is_toggle(made, inp.observation.axtree_text)
+            if (
+                i < len(planned) - 1
+                and not stays
+                and self._ends_proposal(made.primitive, args, inp)
+            ):
                 if whole:
                     raise InvalidProposal(
                         [f"call {i}: {call.primitive} may change the page, so no call may follow"]
@@ -712,7 +819,21 @@ class LLMActingAgent(ActingAgent):
                 break
         if len(calls) < len(planned):
             self.ctx.log.info("running %d of %d proposed calls", len(calls), len(planned))
-        sub = self._subskill(decision.summary, calls, inp)
+        summary = decision.summary
+        if all(c.primitive == "scroll" for c in calls):
+            way = calls[0].args.get("direction")
+            down = screens_to_unread(inp.history, inp.observation, way, self.options.max_repeats)
+            if down is not None:
+                # Told that it goes in circles, the model often repeats itself until it has to
+                # give up. The unread part of the page is known, so go there.
+                one = PrimitiveCall(primitive="scroll", args={"direction": "down"})
+                calls = [one] * min(down, self.options.max_calls)
+                summary = "Read on: go down to the part of the page not seen yet"
+                return self._subskill(summary, calls, inp)
+        sub = self._subskill(summary, calls, inp)
+        again = self._rejected_again(calls, inp)
+        if again:
+            raise InvalidProposal(again)
         looped = self._loop(calls, inp)
         if looped:
             raise InvalidProposal(looped)
@@ -776,6 +897,21 @@ class LLMActingAgent(ActingAgent):
             found[0] in ("searchbox", "combobox") or bool(_SUGGESTS.search(found[1]))
         )
 
+    @staticmethod
+    def _rejected_again(calls: list[PrimitiveCall], inp: ActInput) -> list[str]:
+        """The verifier rejected exactly these calls on this page a moment ago. Its ruling would be
+        the same, and each rejection uses up one of the few attempts a page gets."""
+        key = loop_key(inp.observation.url, calls)
+        for step in rejected_here(inp.history):
+            if loop_key(step.observation.url, step.subskill.calls) == key:
+                rule = step.static_ruling.violated_rule
+                return [
+                    f"the verifier rejected exactly this in step {step.index + 1} ({rule}), and "
+                    "would reject it again. Propose something different: another control or "
+                    "page, ask_user, or give_up"
+                ]
+        return []
+
     def _loop(self, calls: list[PrimitiveCall], inp: ActInput) -> list[str]:
         """A proposal already executed from this page often enough: repeating it is a loop."""
         if not calls:
@@ -800,6 +936,18 @@ class LLMActingAgent(ActingAgent):
             for s in recent
             if s.result is not None and loop_key(s.observation.url, s.subskill.calls) == key
         ]
+        opened = [
+            s
+            for s in inp.history
+            if s.result is not None and loop_key(s.observation.url, s.subskill.calls) == key
+        ]
+        if len(opened) > self.options.max_repeats and self._opens_link(calls, inp):
+            steps = ", ".join(str(s.index + 1) for s in opened)
+            return [
+                f"you already opened this link from this page in steps {steps}. It leads to the "
+                "same page again. If you have seen what the task asks for, finish; otherwise "
+                "choose something you have not opened yet"
+            ]
         now = inp.observation.axtree_text
         same = [s for s in done if s.observation.axtree_text == now]
         # The same control can be needed again once the page has changed (edit, add, edit again).
@@ -820,6 +968,13 @@ class LLMActingAgent(ActingAgent):
             f"task further. This is a loop and will not be executed again. {hint}"
         ]
 
+    @staticmethod
+    def _opens_link(calls: list[PrimitiveCall], inp: ActInput) -> bool:
+        """The calls only click one link."""
+        found = element(inp.observation.axtree_text, str(calls[0].args.get("bid")))
+        only = len(calls) == 1 and calls[0].primitive == "click"
+        return only and found is not None and found[0] == "link"
+
     def expand_skill(self, decision: ActDecision, inp: ActInput) -> list[PlannedCall]:
         """The primitive calls of the skill named in ``decision``; raises InvalidProposal."""
         menu = skill_menu(inp.context, inp.observation.url, inp.observation.axtree_text)
@@ -828,15 +983,52 @@ class LLMActingAgent(ActingAgent):
         if skill is None or skill.program is None:
             listed = ", ".join(sorted(menu)) or "none"
             raise InvalidProposal([f"no skill {name!r} on this page; available: {listed}"])
+        return self._part(skill.program, decision.skill_args, 0, name, inp)
+
+    @staticmethod
+    def _part(
+        program: SubSkill, args: dict[str, Any], part: int, name: str, inp: ActInput
+    ) -> list[PlannedCall]:
+        """The calls of one page of a skill, for the current page; raises InvalidProposal."""
         try:
-            calls = instantiate(skill.program, decision.skill_args)
+            bound = split(program.parts, instantiate(program, args))[part]
         except ValueError as exc:
             raise InvalidProposal([f"skill {name}: {exc}"]) from exc
         # The skill names its elements; their ids are those of the page it was learned on.
-        calls, problems = retarget(skill.program, calls, inp.observation.axtree_text)
+        calls, problems = retarget(parts_of(program)[part], bound, inp.observation.axtree_text)
         if problems:
             raise InvalidProposal([f"skill {name} does not fit this page: {p}" for p in problems])
         return [PlannedCall(primitive=c.primitive, args=dict(c.args)) for c in calls]
+
+    def _next_part(self, inp: ActInput) -> ActOutput | None:
+        """The next page of a skill that goes across pages, if the last step began one and it
+        worked. It is a proposal like any other: the Verifier rules on it before it runs. None if
+        there is nothing to go on with, or this page does not fit; then the model decides."""
+        if not inp.history or inp.feedback is not None or inp.last_error:
+            return None
+        last = inp.history[-1]
+        call = last.invoked_skill
+        if call is None or last.result is None or not last.result.ok:
+            return None
+        if last.result.post_observation.last_action_error:
+            return None
+        known = {(s.id, s.version): s for s in inp.context.prior_safe_skills}
+        skill = known.get((call.skill_id, call.version))
+        if skill is None or skill.status is not SkillStatus.ACTIVE or skill.program is None:
+            return None
+        part, pages = call.part + 1, len(skill.program.parts)
+        if part >= pages:
+            return None
+        name = skill.signature.split("(", 1)[0]
+        try:
+            calls = self._part(skill.program, dict(call.args), part, name, inp)
+            summary = f"{skill.summary_key} (page {part + 1} of {pages})"
+            going_on = ActDecision(thought="", decision="act", summary=summary, calls=calls)
+            sub = self.build(going_on, inp, part=calls)
+        except InvalidProposal as exc:
+            self.ctx.log.info("skill %s stops at page %d: %s", name, part + 1, exc)
+            return None
+        return ActOutput(subskill=sub, invoked_skill=call.model_copy(update={"part": part}))
 
     def invocation(self, decision: ActDecision, inp: ActInput) -> SkillInvocation | None:
         """The stored skill ``decision`` calls, with its inputs as bound; None for plain calls.

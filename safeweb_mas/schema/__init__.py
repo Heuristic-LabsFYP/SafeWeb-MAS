@@ -55,6 +55,7 @@ from .skill import (
     Condition,
     ElementTarget,
     InputRef,
+    Lesson,
     OutputRef,
     PrimitiveCall,
     PrimitiveRegistry,
@@ -77,6 +78,7 @@ from .trajectory import (
 )
 
 PERSISTED_MODELS: tuple[type[FrozenModel], ...] = (
+    Lesson,
     Task,
     Trajectory,
     SubSkill,
@@ -112,6 +114,7 @@ __all__ = [
     "GateDecision",
     "ElementTarget",
     "InputRef",
+    "Lesson",
     "JsonSchema",
     "MatchTier",
     "Observation",

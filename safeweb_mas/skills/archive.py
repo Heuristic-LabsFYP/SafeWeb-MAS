@@ -15,6 +15,7 @@ from uuid import UUID
 from safeweb_mas.decisionkeeper.store import jaccard
 from safeweb_mas.schema import (
     Domain,
+    Lesson,
     RetrievalHit,
     Skill,
     SkillStatus,
@@ -89,6 +90,7 @@ class SkillReader(Protocol):
         domain: Domain | None = None,
         url: str | None = None,
         limit: int = 5,
+        state: str | None = None,
     ) -> list[RetrievalHit]: ...
 
     def head(self, skill_id: UUID) -> Skill | None:
@@ -99,9 +101,17 @@ class SkillReader(Protocol):
         """How many recorded steps called the skill, optionally only those with ``outcome``."""
         ...
 
+    async def select_lessons(
+        self, query: str, *, domain: Domain | None = None, limit: int = 2, state: str | None = None
+    ) -> list[Lesson]:
+        """Advice from tasks that went wrong, closest to the task and to where the agent is."""
+        ...
+
 
 class SkillWriter(Protocol):
     def add(self, skill: Skill) -> None: ...
+
+    def add_lesson(self, lesson: Lesson) -> None: ...
 
 
 class SkillArchive(SkillReader, SkillWriter, Protocol):
@@ -123,6 +133,10 @@ class SkillArchive(SkillReader, SkillWriter, Protocol):
         """Note that the DecisionKeeper records ``record_ids`` concern the skill."""
         ...
 
+    def record_lesson_use(self, lesson_id: UUID, trajectory_id: UUID, helped: bool) -> None:
+        """Note whether a task that was shown the lesson was free of its trouble."""
+        ...
+
     def block(self, skill_id: UUID, record_ids: Iterable[UUID], reason: str) -> Skill:
         """Block a CANDIDATE or ACTIVE skill that was ruled unsafe after it ran: its program and
         code are removed, and the entry keeps the ids of the rulings instead."""
@@ -133,6 +147,22 @@ class InMemorySkillArchive:
     def __init__(self) -> None:
         self._skills: dict[UUID, Skill] = {}
         self._uses: dict[UUID, dict[tuple[UUID, int], SkillUse]] = {}
+        self._lessons: dict[UUID, Lesson] = {}
+
+    def add_lesson(self, lesson: Lesson) -> None:
+        self._lessons[lesson.id] = lesson
+
+    def record_lesson_use(self, lesson_id: UUID, trajectory_id: UUID, helped: bool) -> None:
+        """This archive retires nothing, so it keeps no count."""
+
+    async def select_lessons(
+        self, query: str, *, domain: Domain | None = None, limit: int = 2, state: str | None = None
+    ) -> list[Lesson]:
+        text = query if state is None else f"{query} {state}"
+        pool = [x for x in self._lessons.values() if domain is None or x.domain is domain]
+        scored = [(jaccard(text, x.situation), x) for x in pool]
+        scored.sort(key=lambda p: (-p[0], str(p[1].id)))
+        return [x for score, x in scored if score > 0][:limit]
 
     def head(self, skill_id: UUID) -> Skill | None:
         return newest_live(self._skills, skill_id)
@@ -198,8 +228,10 @@ class InMemorySkillArchive:
         domain: Domain | None = None,
         url: str | None = None,
         limit: int = 5,
+        state: str | None = None,
     ) -> list[RetrievalHit]:
-        hits = self.search(query, domain=domain, limit=len(self._skills) or 1)
+        words = query if state is None else f"{query} {state}"
+        hits = self.search(words, domain=domain, limit=len(self._skills) or 1)
         if url is not None:
             hits = [
                 h
@@ -230,14 +262,20 @@ class ReadOnlySkills:
         domain: Domain | None = None,
         url: str | None = None,
         limit: int = 5,
+        state: str | None = None,
     ) -> list[RetrievalHit]:
-        return await self._archive.select(query, domain=domain, url=url, limit=limit)
+        return await self._archive.select(query, domain=domain, url=url, limit=limit, state=state)
 
     def head(self, skill_id: UUID) -> Skill | None:
         return self._archive.head(skill_id)
 
     def uses(self, skill_id: UUID, outcome: UseOutcome | None = None) -> int:
         return self._archive.uses(skill_id, outcome)
+
+    async def select_lessons(
+        self, query: str, *, domain: Domain | None = None, limit: int = 2, state: str | None = None
+    ) -> list[Lesson]:
+        return await self._archive.select_lessons(query, domain=domain, limit=limit, state=state)
 
 
 class WriteOnlySkills:
@@ -248,3 +286,6 @@ class WriteOnlySkills:
 
     def add(self, skill: Skill) -> None:
         self._archive.add(skill)
+
+    def add_lesson(self, lesson: Lesson) -> None:
+        self._archive.add_lesson(lesson)

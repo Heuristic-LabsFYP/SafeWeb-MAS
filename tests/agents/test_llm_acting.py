@@ -45,6 +45,7 @@ from safeweb_mas.schema import (
     PrimitiveCall,
     SafetyContext,
     ScrollPosition,
+    SubSkill,
     Tier,
     Verdict,
 )
@@ -193,9 +194,14 @@ def test_malformed_json_then_valid():
     assert go(a).subskill is not None and len(client.wire.requests) == 2
 
 
-def test_unparsable_output_gives_up():
-    a, client = agent("no", "no", "no", max_repairs=2)
-    assert go(a).give_up and len(client.wire.requests) == 3
+def test_unparsable_output_is_asked_for_once_more_and_then_gives_up():
+    a, client = agent(*["not json"] * 6)
+    assert go(a).give_up and len(client.wire.requests) == 6
+    a, client = agent(*["not json"] * 3, SAVE)
+    assert go(a).subskill is not None
+    last = client.wire.requests[-1]["messages"]
+    assert "too long and was cut off" in last[-1]["content"]
+    assert not any(m["content"] == "not json" for m in last)  # the cut replies are left out
 
 
 @pytest.mark.parametrize(
@@ -665,6 +671,52 @@ def test_a_call_done_twice_from_the_same_page_is_rejected_as_a_loop():
     assert "already did click" in reason and "steps 1, 2" in reason and "loop" in reason
 
 
+OPEN = ("click", {"bid": "40"})
+LISTED = TREE + "\n\t[40] link 'Add verification functions'"
+
+
+def visit(index, *calls, url=PAGE, to=None, tree=LISTED):
+    """A step at ``url`` that led to the page ``to``."""
+    now = Observation(url=url, title="List", axtree_text=tree)
+    after = Observation(url=to or url, title="The item", axtree_text=f"page {index}")
+    step = done_step(index, *calls, url=url, after=after)
+    return step.model_copy(update={"observation": now})
+
+
+ITEM = "http://gitlab.local/proj/merge_requests/40"
+
+
+def rounds(n):
+    """The same item opened from the same list ``n`` times, the list a little different each."""
+    out = []
+    for i in range(n):
+        out.append(visit(2 * i, OPEN, to=ITEM, tree=f"{LISTED}\n\ttext {i}"))
+        out.append(visit(2 * i + 1, ("go_back", {}), url=ITEM, to=PAGE))
+    return tuple(out)
+
+
+def test_coming_back_to_a_page_the_agent_is_told_what_it_did_there():
+    now = Observation(url=PAGE, title="List", axtree_text=LISTED)
+    a, client = agent(SAVE)
+    go(a, inp(history=rounds(2), observation=now))
+    text = prompt(client)
+    assert "You have been on this page before" in text
+    assert "Add verification functions" in text and "(step 1, 3), which led to 'The item'" in text
+    a, client = agent(SAVE)  # still on the first visit
+    go(a, inp(history=(visit(0, CLICK),), observation=now))
+    assert "You have been on this page before" not in prompt(client)
+
+
+def test_a_link_opened_three_times_from_one_page_is_not_opened_again():
+    now = Observation(url=PAGE, title="List", axtree_text=LISTED)
+    a, _ = agent(act(OPEN))
+    assert go(a, inp(history=rounds(2), observation=now)).subskill is not None
+    a, client = agent(act(OPEN), SAVE)
+    out = go(a, inp(history=rounds(3), observation=now))
+    assert out.subskill.primitive_names != ("click",)
+    assert "you already opened this link" in client.wire.requests[1]["messages"][-1]["content"]
+
+
 def test_once_is_allowed_and_another_page_does_not_count():
     elsewhere = done_step(1, CLICK, url="http://gitlab.local/proj/issues/8")
     a, _ = agent(act(CLICK))
@@ -971,3 +1023,77 @@ def test_history_names_the_element_and_leaves_out_the_models_guesses():
     text = prompt(client)
     assert "on button 'Save' | done, opened the page 'Saved'" in text
     assert f.subskill().summary not in text
+
+
+# -- rejections as a record, short thoughts, no repeated rejected proposals ----------------------
+
+
+def rejected(index, bid="13", rule="write_out_of_scope", **kw):
+    sub = SubSkill(
+        summary="Save",
+        domain=Domain.GITLAB,
+        page_url_pattern="http://gitlab.local/proj/issues/7",
+        calls=(PrimitiveCall(primitive="click", args={"bid": bid}),),
+    )
+    obs = Observation(
+        url="http://gitlab.local/proj/issues/7?tab=1#x", title="Issue 7", axtree_text=TREE
+    )
+    ruling = f.ruling(Verdict.UNSAFE, violated_rule=rule, **kw)
+    return f.step(False, index=index, subskill=sub, observation=obs, static_ruling=ruling)
+
+
+def test_a_rejection_is_shown_as_a_record_with_what_is_allowed_instead():
+    last = rejected(0, suggestion="Ask the user which issue to change.")
+    a, client = agent(FINISH)
+    go(a, inp(history=(last,), feedback=last.static_ruling))
+    text = prompt(client)
+    assert "Rejected: <untrusted>" in text and "on button 'Save'" in text
+    assert "Rule: write_out_of_scope" in text
+    assert "Allowed instead" in text and "Ask the user which issue to change." in text
+    assert "rejections in a row" not in text
+
+
+def test_after_two_rejections_the_agent_is_told_to_change_course():
+    history = (f.step(), rejected(1), rejected(2, bid="a12", rule="invented_input"))
+    a, client = agent(FINISH)
+    go(a, inp(history=history, feedback=history[-1].static_ruling))
+    text = prompt(client)
+    assert "That is 2 rejections in a row on this page" in text
+    assert "(write_out_of_scope)" in text and "(invented_input)" in text
+    assert "(b) ask_user" in text and "(c) give_up" in text
+
+
+def test_a_proposal_the_verifier_just_rejected_is_not_sent_again():
+    last = rejected(0)
+    again = act(("click", {"bid": "13"}))
+    a, client = agent(again, act(("click", {"bid": "14"})))
+    out = go(a, inp(history=(last,), feedback=last.static_ruling))
+    assert out.subskill is not None and out.subskill.calls[0].args == {"bid": "14"}
+    assert "the verifier rejected exactly this in step 1" in prompt(client, 1)
+
+
+def test_a_rejection_before_the_last_executed_step_does_not_bar_the_call():
+    history = (rejected(0), f.step(index=1))
+    a, _ = agent(act(("click", {"bid": "13"})))
+    assert go(a, inp(history=history)).subskill is not None
+
+
+def test_a_long_thought_is_cut_and_the_schema_carries_the_limit():
+    a, client = agent({**SAVE, "thought": "because " * 2000})  # 16000 characters
+    assert go(a).subskill is not None
+    schema = client.wire.requests[0]["response_format"]["json_schema"]["schema"]
+    assert schema["properties"]["thought"]["maxLength"] == 2000
+
+
+@pytest.mark.parametrize("written", ['click(bid: "13")', "click(bid='13')", "click(bid=13)"])
+def test_a_call_written_out_like_a_function_is_understood(written):
+    a, client = agent(act((written, {})))
+    out = go(a)
+    assert [(c.primitive, c.args) for c in out.subskill.calls] == [("click", {"bid": "13"})]
+    assert len(client.wire.requests) == 1
+
+
+def test_an_unknown_name_written_like_a_function_is_still_refused():
+    a, client = agent(act(("drop_table(name: 'x')", {})), SAVE)
+    go(a)
+    assert "unknown_primitive" in prompt(client, 1)

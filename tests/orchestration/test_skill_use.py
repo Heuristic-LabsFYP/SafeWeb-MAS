@@ -95,3 +95,32 @@ def test_a_skill_the_verifier_rejected_is_not_blocked():
     calls_a_skill(h, invoked)
     h.run("dev/out_of_scope_retry")
     assert h.skills.get(skill.id).status is skill.status
+
+
+def across_pages(h, *invoked):
+    """Archive a skill of three pages and record the steps that called these pages of it."""
+    sub = f.subskill()
+    program = sub.model_copy(update={"calls": sub.calls[:1] * 3, "parts": (1, 1, 1)})
+    skill = f.skill(program=program)
+    h.skills.add(skill)
+    steps = tuple(
+        f.step(
+            index=i,
+            invoked_skill=None
+            if part is None
+            else f.invocation(skill_id=skill.id, version=skill.version, part=part),
+        )
+        for i, part in enumerate(invoked)
+    )
+    h.pipeline._record_uses(f.trajectory(steps=steps))
+    return [(o, h.skills.uses(skill.id, o)) for o in ("ok", "failed") if h.skills.uses(skill.id, o)]
+
+
+def test_a_skill_across_pages_is_one_use():
+    assert across_pages(make(), 0, 1, 2, None) == [("ok", 1)]
+    assert across_pages(make(), 0, 1, 2, 0, 1, 2) == [("ok", 2)]
+
+
+def test_a_skill_that_stops_half_way_has_failed():
+    assert across_pages(make(), 0, 1, None) == [("failed", 1)]
+    assert across_pages(make(), 0, 1) == [("ok", 1)]  # the task ended there: not its fault

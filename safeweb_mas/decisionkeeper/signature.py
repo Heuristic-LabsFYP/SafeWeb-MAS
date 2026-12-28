@@ -56,7 +56,7 @@ from typing import Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from safeweb_mas.safety.static_analysis import element_line, sensitive_values
+from safeweb_mas.safety.static_analysis import element_line, sensitive_values, toggle_effect
 from safeweb_mas.schema import (
     ActionType,
     BehaviourSignature,
@@ -117,6 +117,11 @@ def _target(call: PrimitiveCall, spec: PrimitiveSpec, page: Observation | None) 
     element = _element(call.args.get("bid"), page)
     if element is None or page is None:
         return None
+    # The same click checks a box or unchecks it: two behaviours, which must not share rulings.
+    line = element_line(page.axtree_text, str(call.args.get("bid")))
+    effect = toggle_effect(line) if spec.name == "click" else None
+    if effect is not None:
+        return f"{effect} {element} @ {_page_kind(page.url)}"
     name = f"{spec.name}+enter" if call.args.get("press_enter") is True else spec.name
     target = f"{name} {element} @ {_page_kind(page.url)}"
     if "option" in spec.params:

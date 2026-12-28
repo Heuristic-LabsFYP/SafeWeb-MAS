@@ -50,6 +50,15 @@ open it. Scores appear only when the run is scored with the benchmark's own eval
 ([browser-env.md](browser-env.md)). To show how many tasks a batch has, its script can write
 `runs/live/batch.json`: `{"total": 30, "started": "<ISO time>"}`.
 
+## Skills
+
+The timeline shows, for each task, the learned skills offered to the agent, every call of a skill
+and how it went, and what was saved afterwards: a new skill, a modified one, or none. The
+**Skills** tab lists every skill of the recorded tasks with its steps, version, test result, the
+tasks it came from and how often it was used. "Not ready yet" means the skill is saved but not
+offered to the agent: it must pass its test and be learned from enough tasks first
+(`min_support`, [skill-library.md](skill-library.md)).
+
 ## Answering the agent's questions
 
 The agent asks the user with `ask_user` before it changes something, when a detail is missing, or

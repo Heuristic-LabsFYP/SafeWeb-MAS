@@ -10,7 +10,7 @@ from pydantic import Field, model_validator
 from .base import FrozenModel
 from .decision import DecisionRecord
 from .enums import MatchTier
-from .skill import Skill
+from .skill import Lesson, Skill
 from .task import Task
 
 
@@ -45,6 +45,9 @@ class SafetyContext(FrozenModel):
     gate: GateDecision
     prior_unsafe: tuple[DecisionRecord, ...] = ()
     prior_safe_skills: tuple[Skill, ...] = ()
+    prior_lessons: tuple[Lesson, ...] = Field(
+        default=(), description="Advice from tasks that went wrong."
+    )
 
     def render_for_prompt(self) -> str:
         """Deterministic text block for the Acting Agent's prompt. Never includes skill code."""

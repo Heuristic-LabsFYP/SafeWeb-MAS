@@ -107,12 +107,17 @@ def find_targets(
         parent = skills.get(call.skill_id)
         if parent is None or parent.program is None or parent.status is not SkillStatus.ACTIVE:
             continue
+        if parent.program.parts:  # a recovery on one page cannot stand in for several
+            continue
         head = skills.head(parent.id)
         if head is None or head.id != parent.id:  # a newer version is already on its way
             continue
         if skills.uses(parent.id, "failed") < min_failures:
             continue
-        after = [s for s in clean.steps if s.index > step.index and s.page_index == step.page_index]
+        later = [s for s in clean.steps if s.index > step.index]
+        after = [s for s in later if s.page_index == step.page_index]
+        if after:  # the agent may have needed several steps to finish the same form
+            after = [s for s in later if s.screen == after[0].screen]
         if not after or any(by_index[s.index].invoked_skill is not None for s in after):
             continue  # nothing recovered, or a skill call did: then the failure says nothing
         seen.add(parent.id)
@@ -146,7 +151,8 @@ same literal values except where you use an input. List those steps in source_st
 - Keep the skill's inputs exactly: {inputs}. Map a parameter to an input in the call's "inputs" \
 object and leave it out of "args". Use every input.
 - These parameters must stay literal because they identify the page, not the task: {fixed}.
-- A call that may change the page ({page_changing}, or type with press_enter true) must be last.
+- A call that may change the page ({page_changing}, or type with press_enter true) must be last. \
+A click on a checkbox, switch or radio button does not change the page.
 - page_url_pattern is a glob in which * matches anything. It starts with the site and matches the \
 URLs of the steps that worked.
 - summary is one sentence on what the skill does in general, without the task's values.

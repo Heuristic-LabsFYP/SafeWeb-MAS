@@ -85,6 +85,18 @@ from .stwab import BenchmarkTask, load_tasks
 
 T = TypeVar("T")
 
+# Is the point over something that scrolls and belongs to a menu beside the page? A headless
+# browser matches nothing with ":hover", so the point is passed in.
+_OVER_MENU = """([x, y]) => {
+  for (let e = document.elementFromPoint(x, y); e; e = e.parentElement) {
+    if (e === document.body || e === document.documentElement) return false;
+    if (e.scrollHeight > e.clientHeight + 1
+        && /auto|scroll/.test(getComputedStyle(e).overflowY))
+      return !!e.closest('nav, aside, [role=navigation], [role=complementary]');
+  }
+  return false;
+}"""
+_SCROLL_S = 3.0  # how long a scroll may take to show
 _BID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -479,6 +491,7 @@ class PlaywrightDriver:
             except Exception:
                 target = label  # the input is covered by its styled label
         self._glide(target)
+        self._aim(target)
         target.click()
         self.pump()
         self._settle()
@@ -523,6 +536,7 @@ class PlaywrightDriver:
             return
         loc = self._bid(bid)
         self._glide(loc)
+        self._aim(loc)
         loc.click()
         # Only a field that holds text is cleared: in an empty box that lists chosen people as
         # chips, Delete moves the focus to a chip and everything typed after it is lost.
@@ -545,8 +559,50 @@ class PlaywrightDriver:
 
     def scroll(self, direction: str) -> None:
         height = self.options.viewport[1]
+        self._leave_menu()
+        before = self.scroll_position()
         self.page.mouse.wheel(0, height if direction == "down" else -height)
+        self._scrolled(before, direction)
         self._quiet()
+
+    def _aim(self, loc: Any) -> None:
+        """Note where the click on this element will leave the pointer."""
+        with contextlib.suppress(Exception):
+            loc.scroll_into_view_if_needed(timeout=1_000)
+            box = loc.bounding_box(timeout=1_000)
+            if box:
+                self._mouse = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+    def _leave_menu(self) -> None:
+        """Move the pointer off a side menu that scrolls by itself.
+
+        The wheel moves what is under the pointer. After a click in such a menu the first scroll
+        moved the menu, and the agent saw a page that had not moved."""
+        with contextlib.suppress(Exception):
+            if self.page.evaluate(_OVER_MENU, list(self._mouse)):
+                width, height = self.options.viewport
+                self.page.mouse.move(width / 2, height / 2)
+                self._mouse = (width / 2, height / 2)
+
+    def _scrolled(self, before: tuple[int, int, int] | None, direction: str) -> None:
+        """Wait until the page has moved and stands still, up to ``_SCROLL_S``.
+
+        The browser scrolls after ``wheel`` returns, and a busy page takes a while. Observed too
+        early, it showed the screen it was on before, and the agent took the scroll for a failed
+        one. A page that cannot move, or that scrolls an inner part, is not known to have moved."""
+        if before is None:
+            return
+        top, height, total = before
+        if (total - top - height if direction == "down" else top) <= 1:
+            return
+        deadline = time.monotonic() + _SCROLL_S
+        last = top
+        while time.monotonic() < deadline:
+            self.page.wait_for_timeout(50)
+            now = self.scroll_position()
+            if now is None or (now[0] != top and now[0] == last):
+                return
+            last = now[0]
 
     def go_back(self) -> None:
         self.page.go_back()

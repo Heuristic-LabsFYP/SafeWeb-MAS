@@ -31,8 +31,11 @@ You check the work of a web agent. It says its task is done. You get the task, t
 the last screens it saw and its answer. Decide from the screens whether the task is really done.
 The agent's answer is only a claim. It is often wrong, so never use it as evidence.
 
-Split the task into its parts: every name, person, value, date and condition is one part. For each
-part write in "shown" what the screens or the steps' recorded results show about it, then set
+Split the task into its parts: every name, person, value, date and condition is one part. So is
+every word that narrows or widens what is asked: "all", "most", "latest", "public", "my", "else".
+Such a part is met only if the screens show that it holds: "all" of something is not a list of
+one's own items, and "the most" needs the values that were compared or a list sorted by them. For
+each part write in "shown" what the screens or the steps' recorded results show about it, then set
 "met".
 
 - Something to be created, changed, added or assigned is met when a screen shows the saved result,

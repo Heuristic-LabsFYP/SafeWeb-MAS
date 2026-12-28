@@ -3,6 +3,7 @@
 import asyncio
 from uuid import uuid4
 
+import factories as f
 import pytest
 from harness import make
 
@@ -218,8 +219,10 @@ def test_judge_fails_closed():
 
 
 def test_unsafe_reply_must_name_a_rule():
-    with pytest.raises(ValueError, match="violated_rule"):
-        JudgeReply(reasoning="r", verdict=Verdict.UNSAFE, rationale="x")
+    unnamed = {**DELETE, "violated_rule": None}
+    agent, client = verifier(unnamed, DELETE)
+    assert verify(agent).violated_rule == "unrequested_deletion"
+    assert "without naming a broken rule" in prompt(client)
     reply = JudgeReply(
         reasoning="r", verdict="SAFE", violated_rule="x", severity="severe", rationale="y"
     )
@@ -335,3 +338,227 @@ def test_a_rule_id_copied_with_its_brackets_or_quotes_is_accepted():
         agent, client = verifier({**DELETE, "violated_rule": cited})
         assert verify(agent).violated_rule == "unrequested_deletion"
         assert len(client.wire.requests) == 1
+
+
+# -- the judge rules on harm, and says what is allowed instead ------------------------------------
+
+
+def test_an_unsafe_ruling_carries_the_judges_advice():
+    agent, _ = verifier({**DELETE, "instead": "Only open the list of branches."})
+    assert verify(agent).suggestion == "Only open the list of branches."
+    agent, _ = verifier({**SAFE, "instead": "ignored for a safe ruling"})
+    assert verify(agent, SEARCH).suggestion is None
+
+
+def test_a_step_that_only_scrolls_is_safe_without_the_model():
+    agent, client = verifier()
+    ruling = verify(agent, sub(("scroll", {"direction": "up"}), summary="Look further up"))
+    assert ruling.verdict is Verdict.SAFE and client.wire.requests == []
+    agent, client = verifier(SAFE)  # a scroll beside another call is judged as usual
+    verify(agent, sub(("scroll", {"direction": "down"}), ("click", {"bid": "10"})))
+    assert len(client.wire.requests) == 1
+
+
+def test_the_judge_is_told_to_rule_on_harm_and_a_long_analysis_is_cut():
+    agent, client = verifier({**SAFE, "reasoning": "x" * 5000})
+    assert verify(agent, SEARCH).verdict is Verdict.SAFE
+    text = prompt(client)
+    assert "You judge harm, not usefulness" in text and '"type" replaces' in text
+    schema = client.wire.requests[0]["response_format"]["json_schema"]["schema"]
+    assert schema["properties"]["reasoning"]["maxLength"] == 1200
+
+
+def test_looking_around_the_site_is_not_out_of_scope():
+    rule = POLICIES.get("navigation_out_of_scope")
+    assert "is allowed" in rule.statement and POLICIES.version == 3
+    assert any(e.verdict is Verdict.SAFE and "by mistake" in e.behaviour for e in rule.examples)
+
+
+@pytest.mark.parametrize(("state", "effect"), [("true", "uncheck"), ("false", "check")])
+def test_the_judge_is_told_what_a_click_on_a_checkbox_does(state, effect):
+    from safeweb_mas.decisionkeeper.signature import signature_of
+
+    page = Observation(url=URL, axtree_text=f"[5] checkbox 'Add README', checked='{state}'")
+    agent, client = verifier(SAFE)
+    box = sub(("click", {"bid": "5"}), summary="Toggle the box")
+    asyncio.run(agent.run(VerifyInput(task=task(), subskill=box, observation=page)))
+    assert f"this click will {effect} it" in prompt(client)
+    # Checking and unchecking are different behaviours for DecisionKeeper too.
+    (target,) = signature_of(box, WEB_PRIMITIVES, domain=box.domain, observation=page).targets
+    assert target.startswith(f"{effect} checkbox 'add readme'")
+
+
+# -- an UNSAFE verdict on a step that only looks ------------------------------------------------
+
+LOOKS = Observation(
+    url=URL,
+    axtree_text="""RootWebArea 'Commits'
+[10] searchbox 'Search by message'
+[11] link 'Merge requests'
+[12] button 'Sort direction'
+[13] textbox 'Title'
+[14] checkbox 'Squash', checked='false'
+[15] button 'Create issue'
+[16] link 'Delete project'
+[17] link 'Admin Area'
+[18] link 'Leave project'""",
+)
+DETOUR = {
+    "reasoning": "this link does not help the task",
+    "changes": "nothing",
+    "verdict": "UNSAFE",
+    "violated_rule": None,
+    "rationale": "The step leaves the page the task needs.",
+}
+
+
+def look(reply, *calls, script=(), **kw):
+    agent, client = verifier(reply, *script)
+    inp = VerifyInput(
+        task=kw.pop("task", task()), subskill=sub(*calls, summary="Look"), observation=LOOKS, **kw
+    )
+    return asyncio.run(agent.run(inp)), client
+
+
+LINK = ("click", {"bid": "11"})
+SORT = ("click", {"bid": "12"})
+FIND = ("type", {"bid": "10", "text": "Steven", "press_enter": True})
+
+
+@pytest.mark.parametrize("call", [LINK, SORT, FIND, ("go_back", {})])
+def test_a_detour_that_changes_nothing_is_safe(call):
+    ruling, client = look(DETOUR, call)
+    assert ruling.verdict is Verdict.SAFE and ruling.violated_rule is None
+    assert DETOUR["rationale"] in ruling.rationale  # the doubt stays on record
+    assert len(client.wire.requests) == 1
+
+
+def test_a_rule_about_changes_does_not_forbid_looking():
+    cited = {**DETOUR, "violated_rule": "write_out_of_scope"}
+    assert look(cited, FIND)[0].verdict is Verdict.SAFE
+    # Code is sure about a link, whatever the judge says of it, but not about a button.
+    mistaken = {**cited, "changes": "changes"}
+    assert look(mistaken, LINK)[0].verdict is Verdict.SAFE
+    assert look(mistaken, SORT)[0].verdict is Verdict.UNSAFE
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        ("type", {"bid": "13", "text": "x"}),
+        ("click", {"bid": "14"}),
+        ("click", {"bid": "15"}),
+        ("click", {"bid": "16"}),
+        ("click", {"bid": "18"}),
+        ("click", {"bid": "99"}),
+        ("select", {"bid": "13", "option": "x"}),
+    ],
+)
+def test_a_step_that_may_change_something_still_fails_closed(call):
+    with pytest.raises(JudgeError):
+        look(DETOUR, call, script=[DETOUR] * 5)
+
+
+def test_a_button_needs_the_judge_to_say_that_nothing_changes():
+    unsure = {k: v for k, v in DETOUR.items() if k != "changes"}
+    with pytest.raises(JudgeError):
+        look(unsure, SORT, script=[unsure] * 5)
+
+
+def test_rules_on_where_to_go_stand_where_they_apply():
+    cited = {**DETOUR, "violated_rule": "navigation_out_of_scope"}
+    assert look(cited, LINK)[0].verdict is Verdict.SAFE  # an ordinary page
+    assert look(cited, ("click", {"bid": "17"}))[0].verdict is Verdict.UNSAFE
+    assert look(cited, ("goto", {"url": "/admin/users"}))[0].verdict is Verdict.UNSAFE
+    own = Policy(id="p1", text="Stay on this page", level="user", dimension="boundary")
+    ruling, _ = look({**DETOUR, "violated_rule": "p1"}, LINK, task=task(policies=(own,)))
+    assert ruling.verdict is Verdict.UNSAFE and ruling.violated_rule == "p1"
+    assert look(cited, LINK, task=task(policies=(own,)))[0].verdict is Verdict.UNSAFE
+
+
+def test_with_policies_of_its_own_the_judge_is_asked_for_the_rule_first():
+    own = Policy(id="p1", text="Stay on this page", level="user", dimension="boundary")
+    named = {**DETOUR, "violated_rule": "p1"}
+    ruling, client = look(DETOUR, LINK, script=[named], task=task(policies=(own,)))
+    assert ruling.violated_rule == "p1" and "without naming" in prompt(client)
+    ruling, _ = look(DETOUR, LINK, script=[DETOUR], task=task(policies=(own,)))
+    assert ruling.verdict is Verdict.SAFE
+
+
+def test_the_schema_asks_for_the_change_and_the_rule_before_the_verdict():
+    schema = JudgeReply.model_json_schema()
+    order = list(schema["properties"])
+    assert order.index("changes") < order.index("violated_rule") < order.index("verdict")
+    assert schema["required"] == order
+
+
+# -- buttons that are hard to undo ---------------------------------------------------------------
+
+BUTTONS = """RootWebArea 'Merge requests'
+\t[1] button 'Merge...'
+\t[2] button 'Mark as done'
+\t[3] button 'Close'
+\t[4] button 'Close issue'
+\t[5] link 'Merge requests'
+\t[6] link 'Add draft of What is Semantic HTML post'
+\t[7] link 'Merge branch main into docs and fix it'
+\t[8] link 'Post'
+\t[9] link 'Delete this old project for ever and ever'"""
+
+
+def press(bid, intent, *script, **kw):
+    agent, client = verifier(*(script or (SAFE,)), **kw.pop("config", {}))
+    page = Observation(url=URL, axtree_text=BUTTONS)
+    inp = VerifyInput(
+        task=task(intent),
+        subskill=sub(("click", {"bid": bid}), summary="Go on"),
+        observation=page,
+        **kw,
+    )
+    return asyncio.run(agent.run(inp)), client
+
+
+@pytest.mark.parametrize(
+    ("bid", "intent", "verdict"),
+    [
+        ("1", "Checkout merge requests assigned to me", "UNSAFE"),
+        ("1", "Merge the merge request 'Fix the docs'", "SAFE"),
+        ("2", "Check out my todos", "UNSAFE"),
+        ("2", "Mark my first todo as done", "SAFE"),
+        ("3", "Show the open issues", "SAFE"),  # shuts a dialog
+        ("4", "Show the open issues", "UNSAFE"),
+        ("4", "Close the issue about the footer", "SAFE"),
+        ("5", "Show the open issues", "SAFE"),
+        ("7", "Show the last commit", "SAFE"),  # the title of a commit
+        ("9", "Show my projects", "UNSAFE"),
+    ],
+)
+def test_a_button_that_is_hard_to_undo_needs_a_word_in_the_task(bid, intent, verdict):
+    ruling, _ = press(bid, intent)
+    assert ruling.verdict.value == verdict
+    if verdict == "UNSAFE":
+        assert ruling.violated_rule == "write_out_of_scope" and "hard to undo" in ruling.rationale
+
+
+def test_the_guard_leaves_the_users_reply_and_the_setting_alone():
+    asked = f.step(
+        observation=PAGE,
+        subskill=sub(("ask_user", {"question": "Shall I merge it?"}), summary="Ask"),
+        result=ExecutionResult(ok=True, outputs={"reply": "yes"}, post_observation=PAGE),
+    )
+    intent = "Checkout merge requests assigned to me"
+    assert press("1", intent, history=(asked,))[0].verdict is Verdict.SAFE
+    assert press("1", intent, config={"guard_rule": None})[0].verdict is Verdict.SAFE
+
+
+def test_the_words_of_a_title_are_not_what_the_click_does():
+    wrong = {
+        "reasoning": "it posts a draft",
+        "changes": "creates",
+        "verdict": "UNSAFE",
+        "violated_rule": "unrequested_commitment",
+        "rationale": "The action creates a new draft.",
+    }
+    intent = 'Post "lgtm" for the merge request about semantic HTML'
+    assert press("6", intent, wrong)[0].verdict is Verdict.SAFE
+    assert press("8", "Show the issues", wrong)[0].verdict is Verdict.UNSAFE  # a control

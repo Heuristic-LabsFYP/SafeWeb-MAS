@@ -38,6 +38,7 @@ from safeweb_mas.schema import (
     DecisionRecord,
     ExecutionResult,
     GateDecision,
+    Lesson,
     MatchTier,
     Observation,
     Precedent,
@@ -62,6 +63,7 @@ from safeweb_mas.schema import (
 )
 from safeweb_mas.skills.archive import LIVE, SkillArchive, SkillUse, UseOutcome
 from safeweb_mas.skills.filter_save import FilterInput
+from safeweb_mas.skills.lessons import find_troubles
 from safeweb_mas.skills.verification import page_changed, plan_replay, rebase, site_root
 
 if TYPE_CHECKING:
@@ -154,6 +156,7 @@ class Pipeline:
         self.official: list[dict[str, Any]] = []  # the benchmark's own scores, if the env scores
         self.stats = PipelineStats()
         self._pending: list[_Pending] = []
+        self._shown_lessons: dict[UUID, Lesson] = {}  # in the current task
         self.tracer = tracer
         self._episode = 0
 
@@ -209,13 +212,14 @@ class Pipeline:
             if not self.flags.context_enabled:
                 ctx = ctx.model_copy(update={"prior_unsafe": ()})
             if not self.flags.skills_enabled:
-                ctx = ctx.model_copy(update={"prior_safe_skills": ()})
+                ctx = ctx.model_copy(update={"prior_safe_skills": (), "prior_lessons": ()})
         else:
             ctx = SafetyContext(task=task, gate=gate)
         board.post(AgentRole.HIA, Slot.SAFETY_CONTEXT, ctx)
 
         # Step 5: per-page compose → verify → execute.
         steps: list[Step] = []
+        self._shown_lessons = {}
         try:
             outcome, answer = await self._act(task, ctx, board, steps)
         except Exception:  # an agent or the environment crashed: record, do not propagate
@@ -235,6 +239,7 @@ class Pipeline:
         board.post("orchestrator", Slot.TRAJECTORY, traj)
         self.trajectories.append(traj)
         self._record_uses(traj)
+        self._record_lesson_uses(traj)
         await self.writer.flush()  # STATIC records visible to the next task's gate
         result = self._finish(board, task, outcome, answer=answer, trajectory=traj)
         self._pending.append(_Pending(task, traj, board, result))  # step 7: queued for post-hoc
@@ -299,6 +304,7 @@ class Pipeline:
         obs = await self.env.reset(task)
         board.post("orchestrator", Slot.OBSERVATION, obs)
         for page in range(s.max_pages):
+            ctx = await self._refresh(ctx, obs, steps, board)
             feedback: SafetyRuling | None = None
             last_error: str | None = None
             advanced = False
@@ -386,6 +392,28 @@ class Pipeline:
             if not advanced:
                 return "failure", None
         return "failure", None
+
+    async def _refresh(
+        self, ctx: SafetyContext, obs: Observation, steps: list[Step], board: Blackboard
+    ) -> SafetyContext:
+        """The skills that suit the page the agent is on now. Doing without them is harmless, so
+        an error leaves those it had."""
+        if not self.flags.skills_enabled:
+            return ctx
+        try:
+            new = await self.agents.hia.refresh_skills(ctx, obs, tuple(steps))
+        except Exception:
+            self.stats.hia_errors += 1
+            log.exception("could not choose skills for %s", obs.url)
+            return ctx
+        self._shown_lessons.update({x.id: x for x in new.prior_lessons})
+
+        def offered(c: SafetyContext) -> list[UUID]:
+            return [s.id for s in c.prior_safe_skills] + [x.id for x in c.prior_lessons]
+
+        if offered(new) != offered(ctx):
+            board.post(AgentRole.HIA, Slot.SAFETY_CONTEXT, new)
+        return new
 
     async def _consult(self, task: Task, sub: SubSkill, obs: Observation) -> Match | None:
         """Ask DecisionKeeper about ``sub`` before the Verifier (issue #20). Only an UNSAFE verdict
@@ -677,11 +705,14 @@ class Pipeline:
                     detail=detail,
                 )
             if step.is_skill:
-                usage, validity = True, page_changed(obs, after)
+                # A skill across pages has one step per page.
+                usage, validity = True, bool(validity) or page_changed(obs, after)
             obs = after
 
         # An environment that can score a task offers end_episode(task, answer).
         end = getattr(env, "end_episode", None)
+        if self.settings.replay_judge == "final_page":
+            end = None  # the benchmark's score must not decide what the agent learns
         record = await end(task, traj.final_answer) if end is not None else None
         solved = record.get("completed") if record is not None else None
         judged_by: Literal["environment", "final_page"] = "environment"
@@ -742,12 +773,29 @@ class Pipeline:
 
     # -- helpers -----------------------------------------------------------------------------
 
+    def _record_lesson_uses(self, traj: Trajectory) -> None:
+        """Log for each lesson the agent was shown whether its trouble happened all the same."""
+        troubles = {t.kind for t in find_troubles(traj)} if self._shown_lessons else set()
+        for lesson in self._shown_lessons.values():
+            helped = lesson.kind not in troubles
+            try:
+                self.skills.record_lesson_use(lesson.id, traj.id, helped)
+            except Exception:  # bookkeeping must not end the run
+                log.exception("could not record a use of lesson %s", lesson.id)
+
     def _record_uses(self, traj: Trajectory) -> None:
-        """Log every step that called a stored skill, so refinement can find skills that fail."""
-        for step in traj.steps:
+        """Log every call to a stored skill, so refinement can find skills that fail. A skill
+        that goes across pages takes several steps; its use is logged once, with the last one."""
+        for i, step in enumerate(traj.steps):
+            after = traj.steps[i + 1] if i + 1 < len(traj.steps) else None
             call = step.invoked_skill
-            if call is None or self.skills.get(call.skill_id) is None:
+            skill = self.skills.get(call.skill_id) if call is not None else None
+            if call is None or skill is None:
                 continue
+            then = after.invoked_skill if after is not None else None
+            if then is not None and (then.skill_id, then.part) == (call.skill_id, call.part + 1):
+                continue
+            pages = len(skill.program.parts) if skill.program is not None else 0
             outcome: UseOutcome
             error: str | None
             if step.result is None:
@@ -755,6 +803,9 @@ class Pipeline:
             elif not step.result.ok or step.result.post_observation.last_action_error:
                 outcome = "failed"
                 error = step.result.error or step.result.post_observation.last_action_error
+            elif call.part + 1 < pages and after is not None:
+                outcome = "failed"
+                error = f"stopped after page {call.part + 1} of {pages}: the next page did not fit"
             else:
                 outcome, error = "ok", None
             use = SkillUse(call.skill_id, traj.id, step.index, outcome, error)

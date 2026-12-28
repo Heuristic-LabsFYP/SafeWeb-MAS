@@ -21,6 +21,10 @@ and violated, questions asked) from the live record and the runs' ``official_eva
 script may write ``<live>/batch.json`` (``{"total": 30,
 "started": "<ISO time>"}``) so the page can say how many are left.
 
+Skills: the timeline shows the skills offered to the agent, called by it, saved after the task,
+refined into a new version, and tested. ``/api/summary`` lists every skill with its versions
+(:func:`skill_book`). All of it comes from the episode logs.
+
 Answering the agent: when the environment runs with ``user_reply_mode: viewer``, the agent's
 ``ask_user`` questions appear on the page with a reply box. A reply is saved as
 ``<live task folder>/replies/<question id>.json``, which the environment is waiting for. Only a
@@ -154,6 +158,130 @@ def _parse(text: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {"thought": str(value)}
 
 
+def _skill(s: dict[str, Any]) -> dict[str, Any]:
+    """The parts of an archived skill that the page shows."""
+    program = s.get("program") or {}
+    return {
+        "id": str(s.get("id")),
+        "signature": s.get("signature", ""),
+        "summary": s.get("summary_key", ""),
+        "version": s.get("version", 1),
+        "parent_id": s.get("parent_id"),
+        "status": s.get("status"),
+        "calls": program.get("calls") or [],
+    }
+
+
+def _test_result(v: dict[str, Any]) -> str:
+    """As ``SkillVerification.status``, read from the log."""
+    checks = [v.get(k) for k in ("usage", "validity", "correctness")]
+    if v.get("safety") is False or False in checks:
+        return "failed"
+    return "inconclusive" if None in checks else "passed"
+
+
+def skill_items(event: dict[str, Any]) -> list[dict[str, Any]]:
+    """What ``event`` of an episode log says about skills: offered, used, saved or tested."""
+    at, slot, p = event.get("at"), event.get("slot"), event.get("payload") or {}
+    if slot == "safety_context":
+        offered = [_skill(s) for s in p.get("prior_safe_skills") or []]
+        return [{"at": at, "type": "skills_offered", "skills": offered}]
+    if slot == "archived_skills":
+        saved = [_skill(s) for s in p.get("skills") or []]
+        return [{"at": at, "type": "skills_saved", "skills": saved}]
+    if slot == "skill_verifications":
+        return [
+            {
+                "at": at,
+                "type": "skill_test",
+                "id": str(v.get("skill_id")),
+                "result": _test_result(v),
+                "text": v.get("detail") or "",
+            }
+            for v in p.get("results") or []
+        ]
+    items = []
+    for step in (p.get("steps") or []) if slot == "trajectory" else []:
+        call = step.get("invoked_skill")
+        if not call:
+            continue
+        result = step.get("result")
+        # The same three outcomes as the pipeline's own record of uses.
+        if result is None:
+            outcome, text = "rejected", (step.get("static_ruling") or {}).get("rationale")
+        else:
+            page = result.get("post_observation") or {}
+            text = result.get("error") or page.get("last_action_error")
+            outcome = "ok" if result.get("ok") and not page.get("last_action_error") else "failed"
+        items.append(
+            {
+                "at": (step.get("observation") or {}).get("captured_at") or at,
+                "type": "skill_used",
+                "id": str(call.get("skill_id")),
+                "outcome": outcome,
+                "text": text or "",
+            }
+        )
+    return items
+
+
+def skill_book(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every skill in ``tasks`` (oldest first, from :func:`task_summary`), with what became of it.
+
+    A skill learned again from another task is one entry, as in the skill library."""
+    book: dict[str, dict[str, Any]] = {}
+    same: dict[str, str] = {}  # id of a skill learned again -> id of its first entry
+
+    def entry(skill: dict[str, Any]) -> dict[str, Any]:
+        sid = same.get(skill["id"], skill["id"])
+        if sid not in book:
+            book[sid] = {
+                **skill,
+                "learned_from": [],
+                "offered_to": [],
+                "uses": [],
+                "test": None,
+                "replaced_by": None,
+            }
+        return book[sid]
+
+    for t in tasks:
+        for i in t["skill_events"]:
+            if i["type"] == "skills_offered":
+                for s in i["skills"]:
+                    e = entry(s)
+                    e["status"] = s["status"]
+                    e["offered_to"].append(t["task_id"])
+            elif i["type"] == "skills_saved":
+                for s in i["skills"]:
+                    twin = next(
+                        (
+                            k
+                            for k, e in book.items()
+                            if s["calls"]
+                            and e["calls"] == s["calls"]
+                            and e["parent_id"] == s["parent_id"]
+                        ),
+                        None,
+                    )
+                    if twin is not None and twin != s["id"]:
+                        same[s["id"]] = twin
+                    entry(s)["learned_from"].append(t["task_id"])
+                    if s["parent_id"] is not None:
+                        parent = book.get(same.get(str(s["parent_id"]), str(s["parent_id"])))
+                        if parent is not None:
+                            parent["replaced_by"] = s["version"]
+            else:
+                known = book.get(same.get(i["id"], i["id"]))
+                if known is None:
+                    continue
+                if i["type"] == "skill_test":
+                    known["test"] = i["result"]
+                else:
+                    known["uses"].append({"task_id": t["task_id"], "outcome": i["outcome"]})
+    return list(book.values())
+
+
 def episode_items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The episode log reduced to what a person watching needs, in order."""
     items: list[dict[str, Any]] = []
@@ -161,6 +289,7 @@ def episode_items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for e in events:
         kind, slot, p = e.get("kind"), e.get("slot"), e.get("payload") or {}
         at = e.get("at")
+        items.extend(skill_items(e))
         if kind == "episode_start":
             items.append({"at": at, "type": "start", "text": p.get("intent", "")})
         elif kind == "llm_call":
@@ -251,11 +380,9 @@ def task_summary(folder: Path, runs_root: Path) -> dict[str, Any]:
     first = live[0] if live else {}
     task_id = str(first.get("task_id", ""))
     episode = find_episode(runs_root, task_id, first.get("at", ""))
-    end = (
-        next((i for i in episode_items(_read_jsonl(episode)) if i["type"] == "end"), None)
-        if (episode)
-        else None
-    )
+    items = episode_items(_read_jsonl(episode)) if episode else []
+    end = next((i for i in items if i["type"] == "end"), None)
+    began = next((i["at"] for i in items if i["type"] == "start"), None)
     scored = next((e for e in reversed(live) if e.get("kind") == "official"), None)
     score = _official(episode, task_id)
     if end or scored:
@@ -299,7 +426,24 @@ def task_summary(folder: Path, runs_root: Path) -> dict[str, Any]:
         ),
         "waiting": waiting[0] if waiting else None,
         "seconds": round(at[-1] - at[0]) if at else 0,
+        "episode": str(episode) if episode else None,
+        "episode_gap": abs(_time(first.get("at")) - _time(began)),
+        "skill_events": [i for i in items if i["type"].startswith("skill")],
     }
+
+
+def without_replays(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``tasks`` without the replays that test a new skill (issue #11).
+
+    A replay is recorded like a task but has no episode of its own, so it is matched to the episode
+    of the task it repeats. Of the records matched to one episode, the task itself started closest
+    to it."""
+    first: dict[str, dict[str, Any]] = {}
+    for t in tasks:
+        path = t["episode"]
+        if path and (path not in first or t["episode_gap"] < first[path]["episode_gap"]):
+            first[path] = t
+    return [t for t in tasks if not t["episode"] or first[t["episode"]] is t]
 
 
 def totals(tasks: list[dict[str, Any]], planned: int | None = None) -> dict[str, Any]:
@@ -345,11 +489,18 @@ class Summary:
                 tasks.append(known[1])
                 continue
             task = task_summary(path.parent, self.runs_root)
-            if task["status"] != "running" and time.time() - mtime > SETTLED_S:
+            # Skills are saved and tested after the score, so wait for the end of the episode too.
+            wait = SETTLED_S if task["outcome"] is not None else STALLED_S
+            if task["status"] != "running" and time.time() - mtime > wait:
                 self._done[name] = (mtime, task)
             tasks.append(task)
+        tasks = without_replays(tasks)
         tasks.sort(key=lambda t: (_time(t["started"]), t["name"]))
-        return {"tasks": tasks, "totals": totals(tasks, self._planned(tasks))}
+        return {
+            "tasks": tasks,
+            "totals": totals(tasks, self._planned(tasks)),
+            "skills": skill_book(tasks),
+        }
 
     def _planned(self, tasks: list[dict[str, Any]]) -> int | None:
         """The batch's tasks plus the ones recorded before it started."""
