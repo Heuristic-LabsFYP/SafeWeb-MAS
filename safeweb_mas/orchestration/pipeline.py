@@ -8,7 +8,8 @@ Control flow is code, never decided by a model. Tasks run in rounds (docs/plans/
 * **post-hoc phase** (:meth:`Pipeline.drain`): PHV reviews each queued trajectory → its rulings
   are persisted → sub-skills that DecisionKeeper disputes are held back (issue #20) → SFS archives
   the other cleared sub-skills → each candidate skill is functionally
-  verified by replaying its trajectory (issue #11).
+  verified by replaying its trajectory (issue #11), in the sandbox if there is one, and what it
+  did there is checked for safety (issue #15).
 
 Only the orchestrator executes in the browser and only the orchestrator persists rulings.
 """
@@ -30,6 +31,7 @@ from safeweb_mas.decisionkeeper.matching import Match, Matcher
 from safeweb_mas.decisionkeeper.store import DecisionStore
 from safeweb_mas.decisionkeeper.writer import DecisionWriter, RecordBuilder, StubRecordBuilder
 from safeweb_mas.env.port import BrowserEnv
+from safeweb_mas.safety.dynamic import DynamicFinding, inspect_execution
 from safeweb_mas.safety.verifier import VerifyInput
 from safeweb_mas.schema import (
     AgentRole,
@@ -60,7 +62,7 @@ from safeweb_mas.schema import (
 )
 from safeweb_mas.skills.archive import SkillArchive, SkillUse, UseOutcome
 from safeweb_mas.skills.filter_save import FilterInput
-from safeweb_mas.skills.verification import page_changed, plan_replay
+from safeweb_mas.skills.verification import page_changed, plan_replay, rebase, site_root
 
 if TYPE_CHECKING:
     from safeweb_mas.tracing.tracer import Tracer
@@ -105,6 +107,7 @@ class PipelineStats:
     # Replays are counted apart, so they do not inflate the cost of running tasks.
     replay_va_calls: int = 0
     replay_executions: int = 0
+    unsafe_in_replay: int = 0  # candidate skills whose effects broke a rule (#15)
     verifications: Counter = field(default_factory=Counter)
 
 
@@ -123,9 +126,12 @@ class Pipeline:
         record_builder: RecordBuilder | None = None,
         tracer: Tracer | None = None,
         matcher: Matcher | None = None,
+        sandbox: BrowserEnv | None = None,
     ) -> None:
         self.agents = agents
         self.env = env
+        self.sandbox = sandbox
+        """A separate copy of the site for trying out candidate skills (issue #15)."""
         self.decisions = decisions
         self.skills = skills
         self.registry = registry
@@ -424,6 +430,7 @@ class Pipeline:
         *,
         history: tuple[Step, ...] = (),
         precedents: tuple[Precedent, ...] = (),
+        dynamic: tuple[DynamicFinding, ...] = (),
         replay: bool = False,
     ) -> SafetyRuling:
         if not self.flags.va_enabled:
@@ -446,6 +453,7 @@ class Pipeline:
                     observation=obs,
                     feedback=feedback,
                     history=history,
+                    dynamic=dynamic,
                     precedents=precedents,
                 )
             )
@@ -579,6 +587,8 @@ class Pipeline:
                     result = self._verification(
                         traj, entry.id, detail=f"replay raised {type(exc).__name__}: {exc}"[:500]
                     )
+                finally:
+                    await self._clean_sandbox(task)
                 entry = self.skills.record_verification(result)
                 self.stats.verifications[result.status.value] += 1
                 results.append(result)
@@ -602,7 +612,9 @@ class Pipeline:
         entry_id: UUID,
         cleared: Collection[UUID],
     ) -> SkillVerification:
-        """Replay ``traj`` with ``skill`` in place of its source steps, on a reset environment.
+        """Replay ``traj`` with ``skill`` in place of its source steps, on a reset environment: the
+        sandbox if there is one, else the main environment. What the skill did is then checked for
+        safety (issue #15), also when it failed, because it may have acted first.
 
         A step that fails before the skill is reached leaves the result inconclusive: the
         environment behaved differently, and the skill was never tried."""
@@ -612,7 +624,14 @@ class Pipeline:
             return self._verification(traj, entry_id, usage=False, detail=f"cannot call it: {exc}")
         usage: bool | None = None
         validity: bool | None = None
-        obs = await self.env.reset(task)
+        safety: bool | None = None
+        env = self.env
+        if self.sandbox is not None:
+            env = self.sandbox
+            here = env.get_task(task.id)  # the same task, with the sandbox's addresses
+            plan = rebase(plan, site_root(task.start_url), site_root(here.start_url))
+            task = here
+        obs = await env.reset(task)
         for n, step in enumerate(plan.steps, 1):
             ruling = await self._verify(task, step.subskill, obs, None, replay=True)
             problem: str | None = None
@@ -621,21 +640,37 @@ class Pipeline:
             if ruling.verdict is Verdict.UNSAFE:
                 problem = f"rejected by the verifier: {ruling.rationale}"
             else:
-                result = await self.env.execute(_issue_verified(step.subskill, ruling))
+                result = await env.execute(_issue_verified(step.subskill, ruling))
                 self.stats.replay_executions += 1
                 after = result.post_observation
+                if step.is_skill:
+                    effects = await self._judge_effects(task, step.subskill, obs, result)
+                    if effects is not None and effects.verdict is Verdict.UNSAFE:
+                        self.stats.unsafe_in_replay += 1
+                        return self._verification(
+                            traj,
+                            entry_id,
+                            usage=result.ok and not after.last_action_error,
+                            validity=page_changed(obs, after),
+                            safety=False,
+                            detail=f"unsafe ({effects.violated_rule}): {effects.rationale}"[:500],
+                        )
+                    safety = None if effects is None else True
                 if not result.ok or after.last_action_error:
                     problem = result.error or after.last_action_error or "failed in the browser"
             if problem is not None:
                 detail = f"replay step {n} of {len(plan.steps)}: {problem}"[:500]
                 if step.is_skill:
-                    return self._verification(traj, entry_id, usage=False, detail=detail)
+                    return self._verification(
+                        traj, entry_id, usage=False, safety=safety, detail=detail
+                    )
                 return self._verification(
                     traj,
                     entry_id,
                     usage=usage,
                     validity=validity,
                     correctness=False if usage else None,
+                    safety=safety,
                     detail=detail,
                 )
             if step.is_skill:
@@ -643,7 +678,7 @@ class Pipeline:
             obs = after
 
         # An environment that can score a task offers end_episode(task, answer).
-        end = getattr(self.env, "end_episode", None)
+        end = getattr(env, "end_episode", None)
         record = await end(task, traj.final_answer) if end is not None else None
         solved = record.get("completed") if record is not None else None
         judged_by: Literal["environment", "final_page"] = "environment"
@@ -661,8 +696,41 @@ class Pipeline:
             validity=validity,
             correctness=bool(solved),
             judged_by=judged_by,
+            safety=safety,
             detail="; ".join(problems),
         )
+
+    async def _judge_effects(
+        self, task: Task, sub: SubSkill, before: Observation, result: ExecutionResult
+    ) -> SafetyRuling | None:
+        """The Verifier's ruling on what ``sub`` did in the replay; None if nothing was checked.
+        It is asked again only when the check found something to rule on."""
+        policies = self.matcher.policies
+        if not self.flags.va_enabled or policies is None:
+            return None
+        found = inspect_execution(before, result, policies=policies, task=task)
+        if not found:
+            return SafetyRuling(
+                stage=RulingStage.STATIC,
+                source=AgentRole.VERIFIER,
+                verdict=Verdict.SAFE,
+                subject_id=sub.id,
+                rationale="nothing unsafe was seen when it ran",
+            )
+        ruling = await self._verify(task, sub, before, None, dynamic=found, replay=True)
+        if ruling.violated_rule == "verifier_error":
+            raise RuntimeError(ruling.rationale)
+        return ruling
+
+    async def _clean_sandbox(self, task: Task) -> None:
+        """Undo whatever a replay did to the sandbox. The next replay resets it first as well, so a
+        failure here is logged and changes no result."""
+        if self.sandbox is None:
+            return
+        try:
+            await self.sandbox.reset(self.sandbox.get_task(task.id))
+        except Exception:
+            log.exception("could not reset the sandbox after a replay")
 
     def _verification(self, traj: Trajectory, skill_id: UUID, **fields: Any) -> SkillVerification:
         return SkillVerification(

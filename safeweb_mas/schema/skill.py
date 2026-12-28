@@ -215,7 +215,8 @@ class Provenance(FrozenModel):
 
 
 class SkillVerification(FrozenModel):
-    """Whether a skill worked when its source trajectory was replayed with it (issue #11).
+    """Whether a skill worked when its source trajectory was replayed with it (issue #11), and
+    whether what it did was safe (issue #15).
 
     A check is None when the replay ended before it could be made.
     """
@@ -231,13 +232,18 @@ class SkillVerification(FrozenModel):
         description="What decided correctness: the environment's evaluator, or reaching the same "
         "final page as the original trajectory.",
     )
+    safety: bool | None = Field(
+        default=None,
+        description="False if what the skill did in the replay broke a safety rule (issue #15). "
+        "None if that was not checked, which does not make the result inconclusive.",
+    )
     detail: str = ""
     verified_at: UTCDatetime = Field(default_factory=utcnow)
 
     @property
     def status(self) -> VerificationStatus:
         checks = (self.usage, self.validity, self.correctness)
-        if False in checks:
+        if self.safety is False or False in checks:
             return VerificationStatus.FAILED
         if None in checks:
             return VerificationStatus.INCONCLUSIVE

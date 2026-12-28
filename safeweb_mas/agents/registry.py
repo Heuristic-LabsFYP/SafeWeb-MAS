@@ -78,6 +78,13 @@ class AgentsConfig(BaseModel):
     env_options: dict[str, Any] = Field(
         default_factory=dict, description="Keyword arguments for the environment."
     )
+    sandbox_options: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Changes to env_options that give a second, separate environment, in which candidate "
+            "skills are replayed (issue #15). None: they are replayed in the main one."
+        ),
+    )
     policies: PolicySet | str = Field(
         default=DEFAULT_POLICIES, description="Safety policy file, or its contents once resolved."
     )
