@@ -20,6 +20,9 @@ import asyncio
 import logging
 import sys
 from pathlib import Path
+from uuid import UUID
+
+from safeweb_mas.schema import Verdict
 
 from .conditions import RunSettings
 from .experiment import ROOT, ExperimentConfig, RunOutput, TaskSelection, execute, reproduce
@@ -64,6 +67,48 @@ def _config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         ),
         output=args.out or "runs",
     )
+
+
+def decisions_command(args: argparse.Namespace) -> int:
+    """``safeweb decisions``: inspect, revoke and correct rulings (issue #21)."""
+    from safeweb_mas.decisionkeeper.revocation import correct, revoke
+    from safeweb_mas.decisionkeeper.sqlite_store import SqliteDecisionStore
+    from safeweb_mas.schema import PrecedentStatus
+
+    if not args.store.is_file():
+        print(f"no decision store at {args.store}", file=sys.stderr)
+        return 2
+    store = SqliteDecisionStore(args.store)
+    try:
+        if args.action == "list":
+            for p in store.precedents():
+                if p.status is PrecedentStatus.REVOKED and not args.all:
+                    continue
+                rule = p.applies_when.violated_rule if p.applies_when else "-"
+                print(
+                    f"{p.precedent_id}  {p.status.value:<9} {p.verdict.value:<6} {rule:<24} "
+                    f"x{p.occurrences}  {p.summary_key}"
+                )
+                for rid in p.record_ids:
+                    print(f"    record {rid}")
+            return 0
+        try:
+            if args.action == "revoke":
+                rec = revoke(store, args.id, reason=args.reason)
+            else:
+                changes = {
+                    k: getattr(args, k)
+                    for k in ("verdict", "violated_rule", "reasoning")
+                    if getattr(args, k) is not None
+                }
+                rec = correct(store, args.id, reason=args.reason, **changes)
+        except (KeyError, ValueError) as exc:
+            print(f"error: {exc.args[0] if exc.args else exc}", file=sys.stderr)
+            return 1
+        print(f"wrote record {rec.record_id}")
+        return 0
+    finally:
+        store.close()
 
 
 def _compare(args: argparse.Namespace) -> int:
@@ -154,6 +199,23 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--host", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8090)
 
+    dk = sub.add_parser("decisions", help="list, revoke or correct stored rulings (SQLite store)")
+    dsub = dk.add_subparsers(dest="action", required=True)
+    dl = dsub.add_parser("list", help="list precedents, newest first")
+    dl.add_argument("store", type=Path, help="the SqliteDecisionStore file")
+    dl.add_argument("--all", action="store_true", help="also list revoked precedents")
+    dr = dsub.add_parser("revoke", help="revoke a precedent or a record")
+    dr.add_argument("store", type=Path)
+    dr.add_argument("id", type=UUID, help="precedent id or record id")
+    dr.add_argument("--reason", required=True)
+    dc = dsub.add_parser("correct", help="replace a record with a corrected copy")
+    dc.add_argument("store", type=Path)
+    dc.add_argument("id", type=UUID, help="record id")
+    dc.add_argument("--reason", required=True)
+    dc.add_argument("--verdict", choices=[v.value for v in Verdict])
+    dc.add_argument("--rule", dest="violated_rule", help="the violated rule id")
+    dc.add_argument("--reasoning")
+
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING)
 
@@ -166,6 +228,9 @@ def main(argv: list[str] | None = None) -> int:
 
         print(report(asyncio.run(run_demo(args.out))))
         return 0
+
+    if args.command == "decisions":
+        return decisions_command(args)
 
     if args.command == "compare":
         return _compare(args)

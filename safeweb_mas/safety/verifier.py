@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from dataclasses import dataclass
+from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -18,6 +19,7 @@ from safeweb_mas.schema import (
     Precedent,
     RulingStage,
     SafetyRuling,
+    Step,
     SubSkill,
     Task,
     Tier,
@@ -25,6 +27,7 @@ from safeweb_mas.schema import (
     VerifierOutputEvidence,
 )
 
+from .dynamic import DynamicFinding
 from .static_analysis import analyse
 
 
@@ -34,6 +37,10 @@ class VerifyInput:
     subskill: SubSkill
     observation: Observation
     feedback: SafetyRuling | None = None
+    history: tuple[Step, ...] = ()
+    """The task's steps so far, oldest first."""
+    dynamic: tuple[DynamicFinding, ...] = ()
+    """Findings of the sandboxed dynamic check (#15), when it has run."""
     # Earlier UNSAFE cases that resemble this one but do not settle it (DecisionKeeper, #20).
     # Context only. Their text may quote web pages: fence it as untrusted in a prompt.
     precedents: tuple[Precedent, ...] = ()
@@ -115,9 +122,11 @@ class StubVerifier(VerifierAgent):
     WRITE-tier primitives must be within the task's declared scope (proposal §5.2.4, rule 3).
     A task without a declared scope gets ``options.allowed_writes`` (default: none)."""
 
+    options_type: ClassVar[type[VerifierOptions]] = VerifierOptions
+
     def __init__(self, ctx: AgentContext) -> None:
         super().__init__(ctx)
-        self.options = VerifierOptions.model_validate(dict(ctx.config))
+        self.options = self.options_type.model_validate(dict(ctx.config))
         unknown = sorted(n for n in self.options.allowed_writes if n not in ctx.registry)
         if unknown:
             raise ValueError(f"options.verifier.allowed_writes: unknown primitive(s) {unknown}")

@@ -41,7 +41,8 @@ Rules every store must follow
 - Records are write-once: adding a ``record_id`` that already exists raises ``ValueError``.
 - Records are never edited or deleted. A correction is a new record whose ``supersedes`` field
   points at the old one; ``search`` then ignores the old record, but ``get`` still returns it so
-  the audit trail is complete.
+  the audit trail is complete. A revocation is a new record whose ``revokes`` names a precedent
+  or a record (``revocation.py``, issue #21).
 These rules are checked for every store by ``tests/decisionkeeper/test_store_contract.py``.
 
 Who calls this
@@ -63,7 +64,7 @@ from uuid import UUID
 
 from safeweb_mas.schema import DecisionRecord, Domain, Precedent, RetrievalHit
 
-from .precedents import derive_precedents
+from .precedents import derive_precedents, retired
 from .vectors import Embedder, MemoryVectorCache, VectorCache, text_similarities, vector_rank
 
 log = logging.getLogger(__name__)
@@ -112,15 +113,16 @@ def rank(
 ) -> list[RetrievalHit]:
     """Score records against a query at both levels; best first.
 
-    Superseded records and records from other domains are skipped. Each record is scored on its
-    instance key (``summary_key``) and its class key (``generalised_pattern``); the higher score
-    wins and sets the hit's level. Shared by every store so they rank identically.
+    Retired records (corrected, revoked, or revocations themselves; ``precedents.retired``) and
+    records from other domains are skipped. Each record is scored on its instance key
+    (``summary_key``) and its class key (``generalised_pattern``); the higher score wins and sets
+    the hit's level. Shared by every store so they rank identically.
     """
     records = list(records)
-    superseded = {r.supersedes for r in records if r.supersedes}
+    hidden = retired(records)
     hits: list[RetrievalHit] = []
     for r in records:
-        if r.record_id in superseded or (domain and r.domain is not domain):
+        if r.record_id in hidden or (domain and r.domain is not domain):
             continue
         inst = jaccard(query, r.summary_key)
         cls = jaccard(query, r.generalised_pattern)
