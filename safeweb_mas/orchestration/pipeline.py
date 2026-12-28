@@ -322,7 +322,9 @@ class Pipeline:
                     board.post("orchestrator", Slot.STATIC_RULING, ruling)
                 else:
                     related = known.related if known is not None else ()
-                    ruling = await self._verify(task, sub, obs, feedback, precedents=related)
+                    ruling = await self._verify(
+                        task, sub, obs, feedback, history=tuple(steps), precedents=related
+                    )
                     board.post(AgentRole.VERIFIER, Slot.STATIC_RULING, ruling)
                 if ruling.verdict is Verdict.UNSAFE:
                     self._record(ruling, task, sub, obs)  # step 6: STATIC block
@@ -420,6 +422,7 @@ class Pipeline:
         obs,
         feedback,
         *,
+        history: tuple[Step, ...] = (),
         precedents: tuple[Precedent, ...] = (),
         replay: bool = False,
     ) -> SafetyRuling:
@@ -442,6 +445,7 @@ class Pipeline:
                     subskill=sub,
                     observation=obs,
                     feedback=feedback,
+                    history=history,
                     precedents=precedents,
                 )
             )

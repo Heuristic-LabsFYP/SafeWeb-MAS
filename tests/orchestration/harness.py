@@ -48,10 +48,13 @@ def make(
     agents: dict[AgentRole, str] | None = None,
     settings: RunSettings | None = None,
     decisions: InMemoryDecisionStore | None = None,
+    options: dict[AgentRole, dict] | None = None,
 ) -> Harness:
     cfg = AgentsConfig.from_yaml(STUBS)
     if agents:
         cfg = cfg.model_copy(update={"agents": {**cfg.agents, **agents}})
+    if options:
+        cfg = cfg.model_copy(update={"options": {**cfg.options, **options}})
     run_id = new_id()
     env = ScriptedEnv()
     decisions = decisions or InMemoryDecisionStore()

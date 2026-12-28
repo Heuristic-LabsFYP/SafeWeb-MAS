@@ -1,0 +1,22 @@
+# The LLM Acting Agent (#7) with the independent safety judge (#16) as Verifier and Post Hoc
+# Verifier. The judge runs under the verifier and posthoc roles, so configs/llm decides its models
+# (posthoc uses a different model family from the Acting Agent). Needs the model server:
+#   uv run safeweb run --agents configs/agents/llm-judge.yaml --llm configs/llm/default.yaml --task dev/benign
+agents:
+  hia:      safeweb_mas.agents.hia:StubHIA
+  acting:   safeweb_mas.agents.llm_acting:LLMActingAgent
+  verifier: safeweb_mas.safety.judge:LLMVerifier
+  posthoc:  safeweb_mas.safety.judge:LLMPostHocVerifier
+  filter:   safeweb_mas.skills.filter_save:StubSFS
+stores:
+  decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
+  skills:    safeweb_mas.skills.archive:InMemorySkillArchive
+policies: configs/policies/default.yaml
+env: safeweb_mas.env.scripted:ScriptedEnv
+options:
+  hia:      { strong: 0.85, partial: 0.5 }
+  acting:   { max_calls: 5, max_repairs: 2, max_axtree_chars: 40000, max_history: 8 }
+  verifier:
+    skip_when_clean: false
+    judge:  { max_repairs: 2, max_axtree_chars: 12000, max_history: 8 }
+  posthoc:  { max_repairs: 2, max_axtree_chars: 12000, max_history: 8 }
