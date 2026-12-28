@@ -6,7 +6,7 @@ only on the schema.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from safeweb_mas.schema import InputRef, PrimitiveCall, SubSkill
@@ -33,6 +33,23 @@ def coerce_argument(value: Any, schema: Mapping[str, Any]) -> Any:
     if options is not None and value not in options:
         raise ValueError(f"{value!r} is not one of {options}")
     return value
+
+
+def bind_inputs(sub: SubSkill, source: Sequence[PrimitiveCall]) -> dict[str, Any]:
+    """The input values for which ``sub`` makes exactly the ``source`` calls. Raises ValueError."""
+    if [c.primitive for c in sub.calls] != [c.primitive for c in source]:
+        raise ValueError("the skill's calls are not those of its source steps")
+    values: dict[str, Any] = {}
+    for i, (call, src) in enumerate(zip(sub.calls, source, strict=True)):
+        for param, ref in call.refs.items():
+            if not isinstance(ref, InputRef) or param not in src.args:
+                raise ValueError(f"call {i}: no source value for {param!r}")
+            if values.setdefault(ref.name, src.args[param]) != src.args[param]:
+                raise ValueError(f"input {ref.name!r} stands for different source values")
+    for i, (got, src) in enumerate(zip(instantiate(sub, values), source, strict=True)):
+        if got != src:
+            raise ValueError(f"call {i} does not reproduce its source call")
+    return values
 
 
 def instantiate(sub: SubSkill, values: Mapping[str, Any]) -> tuple[PrimitiveCall, ...]:

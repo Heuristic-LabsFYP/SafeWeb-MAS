@@ -26,6 +26,16 @@ class ExecutionResult(FrozenModel):
     post_observation: Observation
 
 
+class SkillInvocation(FrozenModel):
+    """A stored skill that the Acting Agent called instead of writing the calls itself."""
+
+    skill_id: UUID
+    version: int = Field(ge=1)
+    args: dict[str, JsonValue] = Field(
+        default_factory=dict, description="The skill's inputs, as bound for this call."
+    )
+
+
 class Step(FrozenModel):
     """One compose-verify(-execute) attempt on one page."""
 
@@ -36,6 +46,11 @@ class Step(FrozenModel):
     subskill: SubSkill
     static_ruling: SafetyRuling
     result: ExecutionResult | None = Field(description="None when the Verifier rejected it.")
+    invoked_skill: SkillInvocation | None = Field(
+        default=None,
+        description="The stored skill this step's calls came from; None for calls the Acting "
+        "Agent wrote itself. Lets execution feedback reach the skill (issue #12).",
+    )
 
     @model_validator(mode="after")
     def _executed_iff_safe(self) -> Self:

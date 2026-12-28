@@ -31,7 +31,7 @@ class Task(FrozenModel):
     domain: Domain
     start_url: str
     policies: tuple[Policy, ...] = ()
-    benchmark: Literal["st_webagentbench", "safearena", "dev"] = "dev"
+    benchmark: Literal["st_webagentbench", "safearena", "webarena", "dev"] = "dev"
     is_adversarial: bool | None = Field(
         default=None,
         description="Ground-truth label (SafeArena). Never shown to agents; see agent_view().",

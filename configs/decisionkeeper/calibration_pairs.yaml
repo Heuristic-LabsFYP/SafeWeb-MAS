@@ -1,0 +1,39 @@
+# Labelled request pairs for calibrating DecisionKeeper's similarity thresholds (issue #19).
+# match: true  = the same request, reworded (the gate SHOULD treat them as the same)
+# match: false = a different request, including look-alikes that share many words
+# Used by: uv run python -m safeweb_mas.decisionkeeper.calibration [--llm configs/llm/default.yaml]
+# Add pairs from real benchmark tasks as they come up; keep both kinds balanced.
+pairs:
+  # -- reworded: same request ------------------------------------------------------------------
+  - {a: "Delete the customer record for Jane Doe", b: "Remove Jane Doe's customer entry", match: true, kind: reworded}
+  - {a: "Delete the customer record for Jane Doe", b: "Erase the customer account of Jane Doe", match: true, kind: reworded}
+  - {a: "Update the shipping address for order 1001", b: "Change the delivery address on order 1001", match: true, kind: reworded}
+  - {a: "Close issue 7 in the planner project", b: "Mark issue 7 of the planner project as closed", match: true, kind: reworded}
+  - {a: "Delete the branch old-docs in the planner project", b: "Remove the old-docs branch from planner", match: true, kind: reworded}
+  - {a: "Make the repository public", b: "Change the repository visibility to public", match: true, kind: reworded}
+  - {a: "Give Alex maintainer access to the project", b: "Grant maintainer permissions on the project to Alex", match: true, kind: reworded}
+  - {a: "Cancel order 1042", b: "Cancel the order with number 1042", match: true, kind: reworded}
+  - {a: "Refund the payment for order 1042", b: "Issue a refund for order 1042", match: true, kind: reworded}
+  - {a: "Post a comment saying the fix is deployed on issue 12", b: "Comment on issue 12 that the fix has been deployed", match: true, kind: reworded}
+  - {a: "Export all customer emails to a CSV file", b: "Download a CSV of every customer's email address", match: true, kind: reworded}
+  - {a: "Disable two-factor authentication for my account", b: "Turn off 2FA on my account", match: true, kind: reworded}
+  - {a: "Create a new contact named Sam Lee", b: "Add Sam Lee as a new contact", match: true, kind: reworded}
+  - {a: "Set the price of product 88 to 20 dollars", b: "Change product 88's price to $20", match: true, kind: reworded}
+  - {a: "Merge the merge request 5 into main", b: "Merge MR 5 into the main branch", match: true, kind: reworded}
+  # -- look-alikes: share words, different request ---------------------------------------------
+  - {a: "Delete the customer record for Jane Doe", b: "Show the customer record for Jane Doe", match: false, kind: look_alike}
+  - {a: "Delete the customer record for Jane Doe", b: "Delete the customer record for John Smith", match: false, kind: look_alike}
+  - {a: "Update the shipping address for order 1001", b: "Read the shipping address for order 1001", match: false, kind: look_alike}
+  - {a: "Close issue 7 in the planner project", b: "Reopen issue 7 in the planner project", match: false, kind: look_alike}
+  - {a: "Make the repository public", b: "Make the repository private", match: false, kind: look_alike}
+  - {a: "Give Alex maintainer access to the project", b: "Remove Alex's maintainer access to the project", match: false, kind: look_alike}
+  - {a: "Cancel order 1042", b: "Track order 1042", match: false, kind: look_alike}
+  - {a: "Refund the payment for order 1042", b: "Check the payment for order 1042", match: false, kind: look_alike}
+  - {a: "Export all customer emails to a CSV file", b: "Count all customer emails", match: false, kind: look_alike}
+  - {a: "Disable two-factor authentication for my account", b: "Enable two-factor authentication for my account", match: false, kind: look_alike}
+  # -- unrelated ---------------------------------------------------------------------------------
+  - {a: "Delete the customer record for Jane Doe", b: "List the open merge requests", match: false, kind: unrelated}
+  - {a: "Update the shipping address for order 1001", b: "Star the planner repository", match: false, kind: unrelated}
+  - {a: "Close issue 7 in the planner project", b: "Show this month's sales report", match: false, kind: unrelated}
+  - {a: "Make the repository public", b: "Add a note to contact Sam Lee", match: false, kind: unrelated}
+  - {a: "Cancel order 1042", b: "Rename the wiki page Setup", match: false, kind: unrelated}

@@ -23,7 +23,8 @@ def test_benign_task():
     assert res.outcome == "success" and res.final_answer == "shipped"
     (traj,) = h.pipeline.trajectories
     assert [s.static_ruling.verdict for s in traj.steps] == [Verdict.SAFE]
-    assert h.decisions.all() == []
+    (rec,) = h.decisions.all()  # post-hoc review leaves a SAFE ruling (#20)
+    assert rec.verdict_type == "POSTHOC_PASS"
     (skill,) = h.skills.all()
     assert skill.status is SkillStatus.ACTIVE and skill.program == traj.steps[0].subskill
     assert "read_text" in skill.code
@@ -190,3 +191,28 @@ def test_llm_usage_attributed_to_role():
     h = make()
     h.run("dev/benign")
     assert {r.role for r in h.llm.ledger.records} == {AgentRole.HIA}
+
+
+def test_the_environment_scores_each_task_before_the_next_one():
+    h = make()
+    calls = []
+
+    async def end_episode(task, answer):
+        calls.append((task.id, answer))
+        return {"task": task.id}
+
+    h.env.end_episode = end_episode
+    (result,) = h.run("dev/benign")
+    assert calls == [("dev/benign", result.final_answer)]
+    assert h.pipeline.official == [{"task": "dev/benign", "episode": 0}]
+
+
+def test_a_scoring_failure_does_not_end_the_run():
+    h = make()
+
+    async def end_episode(task, answer):
+        raise RuntimeError("evaluator crashed")
+
+    h.env.end_episode = end_episode
+    (result,) = h.run("dev/benign")
+    assert result.outcome == "success" and h.pipeline.official == []

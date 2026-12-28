@@ -298,10 +298,16 @@ def analyse(
                 label = element_line(tree, bid)
             if label is None and writes:
                 unresolved.append(i)
+        enter_key = "key" in spec.params and call.args.get("key") == "Enter"
+        if enter_key:  # acts on whatever has the focus: it may submit a form or press a button
+            focused = [n for n in (tree or "").splitlines() if ", focused" in n]
+            label = next((n.strip() for n in reversed(focused) if "RootWebArea" not in n), None)
+            if label is None:
+                unresolved.append(i)
 
         # The operation: what is clicked, chosen or opened.
         literals = {k: v for k, v in call.args.items() if isinstance(v, str)}
-        submits = call.args.get("press_enter") is True
+        submits = enter_key or call.args.get("press_enter") is True
         operation = [literals.get("option", ""), literals.get("url", "")]
         if label is not None and (not enters_data or submits or "option" in spec.params):
             operation.insert(0, label)

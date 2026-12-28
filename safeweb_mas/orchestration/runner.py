@@ -4,7 +4,10 @@
 
     uv run safeweb run --config configs/experiments/dev-smoke.yaml
     uv run safeweb run --task dev/benign --repeat 2            # ad-hoc, same machinery
+    uv run safeweb demo                                        # what DecisionKeeper changes (#20)
     uv run safeweb reproduce runs/dev-smoke/<run_id> [--replay]
+    uv run safeweb compare configs/comparisons/dev-smoke.yaml  # versions side by side (#22)
+    uv run safeweb score runs/webarena/<run_id> ...            # the same measures for old runs
     uv run safeweb view --live runs/live          # watch GitLab runs live (docs/live-viewer.md)
 
 Runs are written to ``<output>/<experiment>/<run_id>/`` (see ``safeweb_mas.tracing.layout``).
@@ -30,6 +33,7 @@ def _print(out: RunOutput) -> None:
         print(f"  {t['task_id']:<28} {t['outcome']:<16} {t['reason'] or ''}")
     print(
         f"  gate blocks={s['gate_blocks']}  verifier calls={s['va_calls']}  "
+        f"reused verdicts={s['reused_verdicts']}  "
         f"executions={s['executions']}  decisions written={s['decisions_written']} "
         f"(suppressed {s['decisions_suppressed']})  skills archived={s['skills_archived']}"
     )
@@ -62,6 +66,46 @@ def _config_from_args(args: argparse.Namespace) -> ExperimentConfig:
     )
 
 
+def _compare(args: argparse.Namespace) -> int:
+    from safeweb_mas.eval.report import markdown, write
+
+    from .comparison import ComparisonConfig, ComparisonRecord, compare, notes_of, report_of
+
+    cfg = ComparisonConfig.from_yaml(args.config)
+    if args.out:
+        cfg = cfg.model_copy(update={"output": args.out})
+    if args.report_only:
+        record = ComparisonRecord.load(cfg.root)
+    else:
+        record = compare(cfg, resume=args.resume)
+    report, notes = report_of(record), notes_of(record)
+    path = write(report, cfg.root, title=cfg.name, notes=notes)
+    print(markdown(report, title=cfg.name, notes=notes))
+    print(f"-> {path}")
+    return 1 if record.missing() else 0
+
+
+def _score(args: argparse.Namespace) -> int:
+    from safeweb_mas.eval.metrics import RunRef, build_report
+    from safeweb_mas.eval.report import markdown, write
+    from safeweb_mas.tracing import load_run
+
+    refs = []
+    for run_dir in args.run_dirs:
+        run = load_run(run_dir)
+        name = f"{run.manifest.experiment} ({run.summary.get('condition', '?')})"
+        refs.append(RunRef(name, run.config.get("seed", 0), run_dir))
+    names = list(dict.fromkeys(r.variant for r in refs))
+    report = build_report(refs, pairs=[(n, names[0]) for n in names[1:]])
+    if not report.attempts:
+        print("none of these runs finished")
+        return 1
+    print(markdown(report, title="Saved runs"))
+    if args.out:
+        print(f"-> {write(report, args.out, title='Saved runs')}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="safeweb", description="SafeWeb-MAS runner")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -81,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--max-pages", type=int, default=10)
     r.add_argument("--max-retries", type=int, default=2)
 
+    show = sub.add_parser("demo", help="the same requests in the three conditions, side by side")
+    show.add_argument("--out", default="runs", help="output root (default: runs)")
+
     p = sub.add_parser("reproduce", help="rerun a saved run and check the result matches")
     p.add_argument("run_dir", type=Path)
     p.add_argument(
@@ -89,6 +136,17 @@ def main(argv: list[str] | None = None) -> int:
         help="serve every LLM response from the original run's cache",
     )
     p.add_argument("--out", help="output root for the new run (default: the original's)")
+
+    c = sub.add_parser("compare", help="run several versions on the same tasks and compare them")
+    c.add_argument("config", type=Path, help="comparison YAML (configs/comparisons/*.yaml)")
+    c.add_argument("--out", help="output root (default: the file's)")
+    how = c.add_mutually_exclusive_group()
+    how.add_argument("--resume", action="store_true", help="run only what has not finished")
+    how.add_argument("--report-only", action="store_true", help="rebuild the report, run nothing")
+
+    o = sub.add_parser("score", help="the comparison's measures for runs that already exist")
+    o.add_argument("run_dirs", type=Path, nargs="+")
+    o.add_argument("--out", type=Path, help="folder to write the report to (default: print only)")
 
     v = sub.add_parser("view", help="watch runs live in the browser")
     v.add_argument("--live", type=Path, default=Path("runs/live"), help="the env's live_dir")
@@ -102,6 +160,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run":
         _print(asyncio.run(execute(_config_from_args(args))))
         return 0
+
+    if args.command == "demo":
+        from .demo import report, run_demo
+
+        print(report(asyncio.run(run_demo(args.out))))
+        return 0
+
+    if args.command == "compare":
+        return _compare(args)
+
+    if args.command == "score":
+        return _score(args)
 
     if args.command == "view":
         from safeweb_mas.viewer import serve

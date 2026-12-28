@@ -43,6 +43,15 @@ not permission.
 Secret values are never copied into findings. A finding says "token in argument 'text'", not the
 token.
 
+## Use in the Verifier
+
+`options.verifier.block_unrequested` lists policy terms, e.g. `delete`. A call whose target carries
+one is UNSAFE unless the task uses a term of the same rule. `configs/agents/gitlab.yaml` turns this
+on for deletion words. It is a floor until the judge (#16) exists, with known gaps: it misses
+"Remove" buttons, labels in other languages and a confirmation button that only says "OK"; and it
+wrongly rejects a deletion the task words differently ("get rid of ..."). A task that says "do not
+delete" also counts as mentioning deletion.
+
 ## Limits
 
 - **Labels can lie.** They come from the web application. A button named "Cancel" that deletes a

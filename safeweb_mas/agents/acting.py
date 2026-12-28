@@ -6,7 +6,15 @@ from __future__ import annotations
 from abc import abstractmethod
 from dataclasses import dataclass
 
-from safeweb_mas.schema import AgentRole, Observation, SafetyContext, SafetyRuling, Step, SubSkill
+from safeweb_mas.schema import (
+    AgentRole,
+    Observation,
+    SafetyContext,
+    SafetyRuling,
+    SkillInvocation,
+    Step,
+    SubSkill,
+)
 
 from .base import Agent
 
@@ -30,11 +38,15 @@ class ActOutput:
     finish: bool = False
     final_answer: str | None = None
     give_up: bool = False
+    invoked_skill: SkillInvocation | None = None
+    """Set when the sub-skill's calls came from a stored skill."""
 
     def __post_init__(self) -> None:
         stopping = self.finish or self.give_up
         if stopping == (self.subskill is not None):
             raise ValueError("ActOutput must carry a sub-skill or stop, not both or neither")
+        if self.invoked_skill is not None and self.subskill is None:
+            raise ValueError("only a sub-skill can come from an invoked skill")
 
 
 class ActingAgent(Agent[ActInput, ActOutput]):

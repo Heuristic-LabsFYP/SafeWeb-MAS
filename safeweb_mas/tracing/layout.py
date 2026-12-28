@@ -80,6 +80,11 @@ class RunLayout:
     def summary(self) -> Path:
         return self.root / "summary.json"
 
+    @property
+    def official(self) -> Path:
+        """The benchmark's own scores, one line per task; only when the environment scores."""
+        return self.root / "official_eval.jsonl"
+
     def expected_files(self) -> set[str]:
         return {
             p.name

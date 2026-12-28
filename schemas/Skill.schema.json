@@ -220,6 +220,101 @@
       "title": "SkillStatus",
       "type": "string"
     },
+    "SkillVerification": {
+      "additionalProperties": false,
+      "description": "Whether a skill worked when its source trajectory was replayed with it (issue #11).\n\nA check is None when the replay ended before it could be made.",
+      "properties": {
+        "correctness": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The task was still solved.",
+          "title": "Correctness"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        },
+        "judged_by": {
+          "anyOf": [
+            {
+              "enum": [
+                "environment",
+                "final_page"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What decided correctness: the environment's evaluator, or reaching the same final page as the original trajectory.",
+          "title": "Judged By"
+        },
+        "run_id": {
+          "format": "uuid",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "skill_id": {
+          "format": "uuid",
+          "title": "Skill Id",
+          "type": "string"
+        },
+        "trajectory_id": {
+          "description": "The trajectory that was rewritten and replayed.",
+          "format": "uuid",
+          "title": "Trajectory Id",
+          "type": "string"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The skill was called and ran.",
+          "title": "Usage"
+        },
+        "validity": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Calling it changed the page.",
+          "title": "Validity"
+        },
+        "verified_at": {
+          "format": "date-time",
+          "title": "Verified At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "skill_id",
+        "run_id",
+        "trajectory_id"
+      ],
+      "title": "SkillVerification",
+      "type": "object"
+    },
     "SubSkill": {
       "additionalProperties": false,
       "description": "A page-level executable unit: a declarative program over primitives (proposal \u00a75.2.6).",
@@ -368,6 +463,18 @@
       "description": "Semantic summary; the specific-instance retrieval key.",
       "title": "Summary Key",
       "type": "string"
+    },
+    "verification": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SkillVerification"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Latest functional verification; None if never verified."
     },
     "version": {
       "default": 1,

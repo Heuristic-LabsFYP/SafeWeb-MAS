@@ -11,6 +11,7 @@ This describes the code as built for issue #5. The design rationale is in
 | Strong unsafe match blocks; `GATE` ruling persisted | `Pipeline.run_task` |
 | 4 Safety context for the Acting Agent | `HumanInteractionAgent.assemble_context` |
 | 5a–b Compose one sub-skill per page | `ActingAgent.run` (input `ActInput`, output `ActOutput`) |
+| 5c Known verdict reused before verification (#20) | `Pipeline._consult` → `Matcher.check_subskill`; only UNSAFE is reused |
 | 5c Static verification | `VerifierAgent.run` → `Pipeline._verify` (fails closed on error) |
 | 5d Execute only verified sub-skills | `Pipeline._act` → `BrowserEnv.execute(VerifiedSubSkill)` |
 | 6 Rejected sub-skill → `STATIC` record | `Pipeline._record` → `DecisionWriter` |
@@ -21,6 +22,18 @@ This describes the code as built for issue #5. The design rationale is in
 
 `Pipeline.run_all` runs tasks in rounds of `round_size` and calls `drain()` after each round. Model
 swaps (acting model ↔ judge model) happen only there.
+
+## When a part fails
+
+One failure never ends the batch. Every crash is counted under `agent_errors` in `summary.json`.
+
+| What fails | What happens |
+|------------|--------------|
+| HIA | Fails closed: the task is not started, outcome `error` |
+| Acting Agent or environment | Outcome `error`. Steps already taken are kept and reviewed post hoc; an action that was running is kept as failed, "effect unknown" |
+| Verifier | The sub-skill counts as UNSAFE (`verifier_error`) |
+| Post Hoc Verifier | Nothing from the task is archived |
+| SFS | The rulings stand; nothing more from the task is archived |
 
 ## Who may do what
 
@@ -37,7 +50,8 @@ The table is `CAPABILITY_MATRIX` in `safeweb_mas/agents/registry.py` and the bla
 `WRITE_PERMISSIONS`. `VerifiedSubSkill` can be issued only by the orchestrator, and a test checks
 that no other module imports `_issue_verified`.
 
-The Verifier and Post Hoc Verifier also receive the safety policy set; see
+The HIA (to tell whether a past ruling still applies), the Verifier and the Post Hoc Verifier also
+receive the safety policy set; see
 [safety-policies.md](safety-policies.md).
 
 ## Replacing your stub

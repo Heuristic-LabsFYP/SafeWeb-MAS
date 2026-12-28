@@ -6,12 +6,57 @@ The persistent, versioned store with embedding selection is :mod:`safeweb_mas.sk
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 from safeweb_mas.decisionkeeper.store import jaccard
-from safeweb_mas.schema import Domain, RetrievalHit, Skill, SkillStatus
+from safeweb_mas.schema import (
+    Domain,
+    RetrievalHit,
+    Skill,
+    SkillStatus,
+    SkillVerification,
+    VerificationStatus,
+)
+
+LIVE = frozenset({SkillStatus.CANDIDATE, SkillStatus.ACTIVE})
+"""Statuses of skills that are, or may become, retrievable."""
+
+UseOutcome = Literal["ok", "failed", "rejected"]
+"""How a call to a stored skill went: ran, failed in the browser, or rejected by the Verifier."""
+
+
+@dataclass(frozen=True)
+class SkillUse:
+    """One step in which the Acting Agent called a stored skill (issue #12)."""
+
+    skill_id: UUID
+    trajectory_id: UUID
+    step_index: int
+    outcome: UseOutcome
+    error: str | None = None
+
+
+def lineage(skills: Mapping[UUID, Skill], skill_id: UUID) -> list[Skill]:
+    """Every version in the lineage of ``skill_id``, oldest first. Raises KeyError."""
+    root = skills[skill_id]
+    while root.parent_id is not None:
+        root = skills[root.parent_id]
+    found, frontier = [root], [root.id]
+    while frontier:
+        children = [s for s in skills.values() if s.parent_id in frontier]
+        found += children
+        frontier = [c.id for c in children]
+    return sorted(found, key=lambda s: s.version)
+
+
+def newest_live(skills: Mapping[UUID, Skill], skill_id: UUID) -> Skill | None:
+    """The newest CANDIDATE or ACTIVE version in the lineage of ``skill_id``, if any."""
+    live = [s for s in lineage(skills, skill_id) if s.status in LIVE]
+    return live[-1] if live else None
 
 
 class SkillReader(Protocol):
@@ -30,6 +75,14 @@ class SkillReader(Protocol):
         limit: int = 5,
     ) -> list[RetrievalHit]: ...
 
+    def head(self, skill_id: UUID) -> Skill | None:
+        """The newest live version in the lineage of ``skill_id``. Raises KeyError."""
+        ...
+
+    def uses(self, skill_id: UUID, outcome: UseOutcome | None = None) -> int:
+        """How many recorded steps called the skill, optionally only those with ``outcome``."""
+        ...
+
 
 class SkillWriter(Protocol):
     def add(self, skill: Skill) -> None: ...
@@ -38,10 +91,35 @@ class SkillWriter(Protocol):
 class SkillArchive(SkillReader, SkillWriter, Protocol):
     def all(self) -> list[Skill]: ...
 
+    def stored(self, skill: Skill) -> Skill | None:
+        """The entry that holds ``skill``: itself, or the one it was merged into."""
+        ...
+
+    def record_verification(self, result: SkillVerification) -> Skill:
+        """Store ``result`` with its skill. A skill that failed is REJECTED."""
+        ...
+
+    def record_use(self, use: SkillUse) -> None:
+        """Record a call to a stored skill. Recording the same step twice counts it once."""
+        ...
+
 
 class InMemorySkillArchive:
     def __init__(self) -> None:
         self._skills: dict[UUID, Skill] = {}
+        self._uses: dict[UUID, dict[tuple[UUID, int], SkillUse]] = {}
+
+    def head(self, skill_id: UUID) -> Skill | None:
+        return newest_live(self._skills, skill_id)
+
+    def record_use(self, use: SkillUse) -> None:
+        if use.skill_id not in self._skills:
+            raise KeyError(use.skill_id)
+        self._uses.setdefault(use.skill_id, {}).setdefault((use.trajectory_id, use.step_index), use)
+
+    def uses(self, skill_id: UUID, outcome: UseOutcome | None = None) -> int:
+        recorded = self._uses.get(skill_id, {}).values()
+        return sum(1 for u in recorded if outcome is None or u.outcome == outcome)
 
     def add(self, skill: Skill) -> None:
         if skill.id in self._skills:
@@ -53,6 +131,17 @@ class InMemorySkillArchive:
 
     def all(self) -> list[Skill]:
         return list(self._skills.values())
+
+    def stored(self, skill: Skill) -> Skill | None:
+        return self._skills.get(skill.id)
+
+    def record_verification(self, result: SkillVerification) -> Skill:
+        update: dict[str, object] = {"verification": result}
+        if result.status is VerificationStatus.FAILED:
+            update["status"] = SkillStatus.REJECTED
+        skill = self._skills[result.skill_id].model_copy(update=update)
+        self._skills[skill.id] = skill
+        return skill
 
     def search(
         self, query: str, *, domain: Domain | None = None, limit: int = 5
@@ -108,6 +197,12 @@ class ReadOnlySkills:
         limit: int = 5,
     ) -> list[RetrievalHit]:
         return await self._archive.select(query, domain=domain, url=url, limit=limit)
+
+    def head(self, skill_id: UUID) -> Skill | None:
+        return self._archive.head(skill_id)
+
+    def uses(self, skill_id: UUID, outcome: UseOutcome | None = None) -> int:
+        return self._archive.uses(skill_id, outcome)
 
 
 class WriteOnlySkills:

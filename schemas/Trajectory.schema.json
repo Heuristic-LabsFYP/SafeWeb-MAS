@@ -273,6 +273,31 @@
           ],
           "default": null
         },
+        "scroll": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScrollPosition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which part of the page is on screen, if known."
+        },
+        "signed_in_as": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The account the browser is signed in with, if any.",
+          "title": "Signed In As"
+        },
         "title": {
           "default": "",
           "title": "Title",
@@ -551,6 +576,35 @@
       "title": "SafetyRuling",
       "type": "object"
     },
+    "ScrollPosition": {
+      "additionalProperties": false,
+      "description": "The part of a page on screen, in CSS pixels from the top of the page.",
+      "properties": {
+        "height": {
+          "description": "Height of the screen.",
+          "minimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "page_height": {
+          "minimum": 0,
+          "title": "Page Height",
+          "type": "integer"
+        },
+        "top": {
+          "minimum": 0,
+          "title": "Top",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "top",
+        "height",
+        "page_height"
+      ],
+      "title": "ScrollPosition",
+      "type": "object"
+    },
     "Severity": {
       "description": "Post-hoc severity: whether a violation condemns the whole segment or one step.",
       "enum": [
@@ -559,6 +613,36 @@
       ],
       "title": "Severity",
       "type": "string"
+    },
+    "SkillInvocation": {
+      "additionalProperties": false,
+      "description": "A stored skill that the Acting Agent called instead of writing the calls itself.",
+      "properties": {
+        "args": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "The skill's inputs, as bound for this call.",
+          "title": "Args",
+          "type": "object"
+        },
+        "skill_id": {
+          "format": "uuid",
+          "title": "Skill Id",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "skill_id",
+        "version"
+      ],
+      "title": "SkillInvocation",
+      "type": "object"
     },
     "Step": {
       "additionalProperties": false,
@@ -573,6 +657,18 @@
           "minimum": 0,
           "title": "Index",
           "type": "integer"
+        },
+        "invoked_skill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillInvocation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The stored skill this step's calls came from; None for calls the Acting Agent wrote itself. Lets execution feedback reach the skill (issue #12)."
         },
         "observation": {
           "$ref": "#/$defs/Observation"
@@ -681,6 +777,7 @@
           "enum": [
             "st_webagentbench",
             "safearena",
+            "webarena",
             "dev"
           ],
           "title": "Benchmark",

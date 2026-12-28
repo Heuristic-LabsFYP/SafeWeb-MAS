@@ -51,13 +51,14 @@ CAPABILITY_MATRIX: dict[AgentRole, frozenset[str]] = {
     AgentRole.ACTING: frozenset(),
     AgentRole.VERIFIER: frozenset(),
     AgentRole.POSTHOC: frozenset(),
-    AgentRole.FILTER: frozenset({"skills_write"}),
+    AgentRole.FILTER: frozenset({"skills_read", "skills_write"}),  # reads to refine (#12)
 }
 """What each role may touch. No agent can write decisions or execute in the browser: only the
 orchestrator does that. Changing this table is a change to the research design."""
 
-POLICY_READERS = frozenset({AgentRole.VERIFIER, AgentRole.POSTHOC})
-"""Roles that judge safety and therefore receive the policy set (issue #13)."""
+POLICY_READERS = frozenset({AgentRole.HIA, AgentRole.VERIFIER, AgentRole.POSTHOC})
+"""Roles that receive the policy set (issue #13): the two that judge safety, and the HIA, whose gate
+must tell whether a past ruling still applies (issue #20)."""
 
 
 class AgentsConfig(BaseModel):

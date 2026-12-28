@@ -35,7 +35,8 @@ never executed.
 
    Failed proposals go back to the model with the problems listed, up to `max_repairs` rounds.
 4. **Emit**. Admitted proposals become `Skill(status=CANDIDATE)` entries with provenance. The
-   skill library (#10) decides when they become ACTIVE, which is what makes them retrievable.
+   skill library (#10) decides when they become ACTIVE, which is what makes them retrievable, after
+   [functional verification](functional-verification.md) (#11).
 
 The replay check is the safety property: induction can re-express only behaviour that was executed
 and cleared. It cannot add a primitive, a call or a target element.

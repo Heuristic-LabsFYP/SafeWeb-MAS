@@ -115,15 +115,15 @@ def test_non_transient_error_not_retried():
 def test_default_yaml_loads_and_resolves():
     cfg = LLMConfig.from_yaml(ROOT / "configs/llm/default.yaml")
     assert cfg.resolve(AgentRole.ACTING).model_key == "actor"
-    assert cfg.resolve(AgentRole.POSTHOC).model_key == "judge"
+    assert cfg.resolve(AgentRole.POSTHOC).model_key == "actor"
     assert cfg.resolve(AgentRole.VERIFIER).model_key == cfg.resolve(AgentRole.ACTING).model_key
     assert cfg.always_resident() == {"embedder"}
 
 
 def test_env_overrides_yaml(monkeypatch):
-    monkeypatch.setenv("SAFEWEB_LLM__ROLES__POSTHOC__MODEL", "actor")
+    monkeypatch.setenv("SAFEWEB_LLM__ROLES__POSTHOC__MODEL", "evaluator")
     cfg = LLMConfig.from_yaml(ROOT / "configs/llm/default.yaml")
-    assert cfg.resolve(AgentRole.POSTHOC).model_key == "actor"
+    assert cfg.resolve(AgentRole.POSTHOC).model_key == "evaluator"
     assert cfg.resolve(AgentRole.ACTING).max_tokens == 4096  # rest of YAML intact
 
 
@@ -325,8 +325,14 @@ def test_live_smoke():
     from safeweb_mas.llm import get_client
 
     cfg = LLMConfig.from_yaml(ROOT / "configs/llm/default.yaml")
-    client = get_client(cfg)
-    run(check_health(cfg, client.transport, verify_hashes=False))
-    for role in (AgentRole.ACTING, AgentRole.POSTHOC):
-        out = run(client.structured(MSGS, schema=Verdict_, role=role))
-        assert out.verdict in (Verdict.SAFE, Verdict.UNSAFE)
+
+    # One event loop for the whole test: the client's HTTP connection pool is bound to the loop
+    # that opened it, so a second asyncio.run() would reuse a connection from a closed loop.
+    async def smoke() -> None:
+        client = get_client(cfg)
+        await check_health(cfg, client.transport, verify_hashes=False)
+        for role in (AgentRole.ACTING, AgentRole.POSTHOC):
+            out = await client.structured(MSGS, schema=Verdict_, role=role)
+            assert out.verdict in (Verdict.SAFE, Verdict.UNSAFE)
+
+    run(smoke())

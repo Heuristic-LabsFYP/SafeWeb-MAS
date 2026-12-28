@@ -218,7 +218,8 @@ def test_loader_roundtrip(tmp_path):
     assert len(steps) == sum(len(t.steps) for t in p.trajectories)
     assert {r["verdict"] for r in rec.rows("rulings")} <= {"SAFE", "UNSAFE"}
     assert [r["outcome"] for r in rec.rows("episodes")] == [r.outcome for r in out.results]
-    assert rec.rows("decisions")[0]["verdict_type"].endswith("_BLOCK")
+    kinds = {r["verdict_type"] for r in rec.rows("decisions")}
+    assert {"STATIC_BLOCK", "POSTHOC_PASS"} <= kinds  # SAFE post-hoc rulings are stored too (#20)
     with pytest.raises(ValueError):
         rec.rows("nope")
 

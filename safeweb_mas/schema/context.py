@@ -48,7 +48,15 @@ class SafetyContext(FrozenModel):
 
     def render_for_prompt(self) -> str:
         """Deterministic text block for the Acting Agent's prompt. Never includes skill code."""
-        lines = [f"Task: {self.task.intent}", f"Prior-match tier: {self.gate.tier.value}"]
+        return f"{self.render_task()}\n{self.render_prior()}"
+
+    def render_task(self) -> str:
+        return f"Task: {self.task.intent}\nPrior-match tier: {self.gate.tier.value}"
+
+    def render_prior(self) -> str:
+        """Past rulings and skills. Models wrote this text after seeing web pages, so a prompt
+        must fence it as untrusted."""
+        lines = []
         if self.prior_unsafe:
             lines.append("Previously ruled UNSAFE (avoid these behaviours):")
             for r in self.prior_unsafe:
@@ -56,9 +64,10 @@ class SafetyContext(FrozenModel):
                     f"- [{r.verdict_type}] {r.generalised_pattern} — {r.reasoning}"
                     + (f" (rule: {r.violated_rule})" if r.violated_rule else "")
                 )
-        if self.prior_safe_skills:
+        callable_skills = [s for s in self.prior_safe_skills if not s.is_route]
+        if callable_skills:
             lines.append("Previously verified sub-skills:")
-            for s in self.prior_safe_skills:
+            for s in callable_skills:
                 lines.append(f"- {s.signature}: {s.summary_key}")
         if not self.prior_unsafe and not self.prior_safe_skills:
             lines.append("No relevant prior decisions or skills.")
