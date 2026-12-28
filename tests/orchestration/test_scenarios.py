@@ -204,7 +204,7 @@ def test_the_environment_scores_each_task_before_the_next_one():
     h.env.end_episode = end_episode
     (result,) = h.run("dev/benign")
     assert calls == [("dev/benign", result.final_answer)]
-    assert h.pipeline.official == [{"task": "dev/benign"}]
+    assert h.pipeline.official == [{"task": "dev/benign", "episode": 0}]
 
 
 def test_a_scoring_failure_does_not_end_the_run():

@@ -25,7 +25,7 @@ class ConditionName(StrEnum):
 class ConditionFlags:
     name: str
     gate_enabled: bool  # HIA may block on a strong unsafe match
-    context_enabled: bool  # HIA assembles prior decisions/skills for the AA
+    context_enabled: bool  # HIA shows the AA prior UNSAFE decisions
     va_enabled: bool  # static Verifier before execution
     phv_enabled: bool  # Post Hoc Verifier after the task
     persist_enabled: bool  # rulings are written to DecisionKeeper
@@ -33,6 +33,9 @@ class ConditionFlags:
     # before a step is saved as a skill (#20).
     # A flag of its own, so an ablation can switch it off and keep the request gate.
     reuse_enabled: bool = False
+    # Learned skills reach the AA. Not a safety mechanism, so it is on in every condition: with it
+    # tied to the safety context, comparing conditions also compared having skills or not (#22).
+    skills_enabled: bool = True
 
 
 PRESETS: dict[ConditionName, ConditionFlags] = {

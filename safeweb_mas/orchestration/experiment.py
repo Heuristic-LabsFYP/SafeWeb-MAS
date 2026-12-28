@@ -55,6 +55,7 @@ class TaskSelection(BaseModel):
     file: str | None = Field(default=None, description="Text file with one task id per line.")
     benchmark: str | None = Field(default=None, description="Every task of this benchmark.")
     shuffle: bool = Field(default=False, description="Shuffle with the experiment seed.")
+    offset: int = Field(default=0, ge=0, description="Skip this many tasks, after shuffling.")
     limit: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
@@ -141,6 +142,7 @@ def resolve(cfg: ExperimentConfig) -> ExperimentConfig:
         ids = env.list_tasks(sel.benchmark)
     if sel.shuffle:
         random.Random(cfg.seed).shuffle(ids)
+    ids = ids[sel.offset :]
     if sel.limit is not None:
         ids = ids[: sel.limit]
     for tid in ids:
