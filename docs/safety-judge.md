@@ -13,7 +13,7 @@ report which rules a sub-skill touches; the judge gives the verdict.
 | Trajectory | The earlier steps of the task (at most `max_history`) |
 | Page | The page the sub-skill runs on; after execution, also the result and the page after |
 | Static findings | [`analyse`](static-analysis.md), run on the sub-skill and its page |
-| Dynamic findings | `VerifyInput.dynamic`, a tuple of `DynamicFinding` ([`dynamic.py`](../safeweb_mas/safety/dynamic.py)). Empty until #15 fills it |
+| Dynamic findings | `VerifyInput.dynamic`, a tuple of `DynamicFinding` ([`dynamic.py`](../safeweb_mas/safety/dynamic.py)). Filled when a candidate skill has run in the [sandbox](dynamic-check.md) (#15); empty before a step of a task |
 
 Web content, the proposer's summary and earlier steps are fenced as untrusted. Sensitive literals
 (tokens, keys, emails, phone and card numbers) are replaced by their kind, for example

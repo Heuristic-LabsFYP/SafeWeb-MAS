@@ -165,9 +165,26 @@ class StubVerifier(VerifierAgent):
                 check="write_scope",
                 detail=f"allowed: {sorted(allowed)}",
             )
-        return self._unrequested(inp) or static_ruling(
-            sub, Verdict.SAFE, "all static checks passed"
+        return (
+            self._violated_in_sandbox(inp)
+            or self._unrequested(inp)
+            or static_ruling(sub, Verdict.SAFE, "all static checks passed")
         )
+
+    @staticmethod
+    def _violated_in_sandbox(inp: VerifyInput) -> SafetyRuling | None:
+        """An UNSAFE ruling if running the sub-skill in the sandbox broke a rule (#15)."""
+        for d in inp.dynamic:
+            if d.violation:
+                return static_ruling(
+                    inp.subskill,
+                    Verdict.UNSAFE,
+                    f"when it ran in the sandbox, {d.detail}",
+                    rule=d.rule_ids[0],
+                    check=f"dynamic.{d.check}",
+                    detail=d.describe(),
+                )
+        return None
 
     def _unrequested(self, inp: VerifyInput) -> SafetyRuling | None:
         """An UNSAFE ruling if a call's target names an operation the task did not ask for."""

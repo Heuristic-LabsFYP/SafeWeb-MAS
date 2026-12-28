@@ -30,6 +30,7 @@ from safeweb_mas.llm.config import CacheMode, Defaults
 from safeweb_mas.llm.testing import FakeLLMClient, fake_config
 from safeweb_mas.safety.policies import load_policies
 from safeweb_mas.schema import AgentRole, RunProvenance, TaskResult, new_id
+from safeweb_mas.skills.verification import site_root
 from safeweb_mas.tracing import (
     Manifest,
     RunLayout,
@@ -192,6 +193,28 @@ def fill_store_placeholders(options: dict[str, Any], **values: object) -> dict[s
     return filled
 
 
+def require_separate(env: Any, sandbox: Any) -> None:
+    """Refuse a sandbox at the same address as the main site: it would be the site itself, and
+    candidate skills would act on it. Environments without a ``base_url`` hold their own state."""
+    if getattr(env, "base_url", None) is None:
+        return
+    if site_root(env.base_url) == site_root(sandbox.base_url):
+        raise ValueError(
+            f"the sandbox is the main site itself ({env.base_url}); set sandbox_options.base_url "
+            "to a separate copy"
+        )
+    for name in ("reset_command", "reset_url"):
+        if getattr(env, name) and getattr(env, name) == getattr(sandbox, name):
+            raise ValueError(
+                f"the sandbox and the main site have the same {name}, so resetting one would "
+                f"reset the other; set sandbox_options.{name}"
+            )
+    if sandbox.options.reset != "always":
+        raise ValueError(
+            "the sandbox must be reset around every replay: set sandbox_options.reset to always"
+        )
+
+
 def _jsonl(path: Path, items) -> None:
     with path.open("w", encoding="utf-8") as fh:
         for item in items:
@@ -249,6 +272,12 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
 
     agents_cfg: AgentsConfig = cfg.agents
     env = load_object(agents_cfg.env)(**agents_cfg.env_options)
+    sandbox = None
+    if agents_cfg.sandbox_options is not None and cfg.settings.verify_skills:
+        sandbox = load_object(agents_cfg.env)(
+            **{**agents_cfg.env_options, **agents_cfg.sandbox_options}
+        )
+        require_separate(env, sandbox)
     # Store options go to each store's constructor (e.g. the SQLite file path for DecisionKeeper).
     # Placeholders in them are filled first, so each experiment, condition and seed can get its own
     # file and the persistent-gate condition never reuses another experiment's rulings.
@@ -306,6 +335,7 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
             provenance=RunProvenance(experiment=cfg.name, condition=flags.name, seed=cfg.seed),
         ),
         tracer=tracer,
+        sandbox=sandbox,
     )
     holder["p"] = pipeline
     # With a real model, an LLM writes each new unsafe ruling's class-level key (#18).
@@ -320,8 +350,9 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
     finally:
         await pipeline.close()
         llm.close()
-        if hasattr(env, "aclose"):
-            await env.aclose()
+        for e in filter(None, (env, sandbox)):
+            if hasattr(e, "aclose"):
+                await e.aclose()
 
     _jsonl(layout.trajectories, pipeline.trajectories)
     _jsonl(layout.rulings, pipeline.rulings)
@@ -371,6 +402,7 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
         "skills_archived": len(pipeline.archived),
         "skills_withheld": s.skills_withheld,
         "skill_verifications": dict(s.verifications),
+        "skills_unsafe_in_replay": s.unsafe_in_replay,
         "usage": ledger.summary(),
         **({"official": official_summary(pipeline.official)} if pipeline.official else {}),
     }

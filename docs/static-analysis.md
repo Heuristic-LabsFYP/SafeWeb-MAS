@@ -55,7 +55,7 @@ delete" also counts as mentioning deletion.
 ## Limits
 
 - **Labels can lie.** They come from the web application. A button named "Cancel" that deletes a
-  project is not caught here; that needs the dynamic check (#15) or the Post Hoc Verifier.
+  project is not caught here; that needs the [dynamic check](dynamic-check.md) or the Post Hoc Verifier.
 - **Without the page**, for example for an archived skill, element labels are unknown. Only the
   summary, URLs, literal values and input names are checked. `unresolved_calls` lists the write
   calls whose element could not be found, so a judge can tell an empty result from a blind one.

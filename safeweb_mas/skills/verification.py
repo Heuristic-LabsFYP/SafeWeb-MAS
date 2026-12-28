@@ -13,8 +13,11 @@ orchestrator runs the plan, because it alone may execute, and only what the Veri
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from safeweb_mas.schema import Observation, Skill, SubSkill, Trajectory
@@ -80,6 +83,40 @@ def plan_replay(
         steps=(*plain[:first], ReplayStep(called, is_skill=True), *plain[end + 1 :]),
         final_url=last.post_observation.url,
     )
+
+
+def site_root(url: str) -> str:
+    """``http://host:port`` of ``url``."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def rebase(plan: ReplayPlan, old: str, new: str) -> ReplayPlan:
+    """``plan`` with every address of site ``old`` changed to site ``new``.
+
+    A sandbox is a copy of the site at another address. Without this, a recorded ``goto`` would
+    take the replay out of the sandbox and into the site it must not touch."""
+    if old == new:
+        return plan
+
+    def move(value: Any) -> Any:
+        if isinstance(value, str):
+            # Not when more host or port follows: http://a:80 is not the start of http://a:8023.
+            return re.sub(rf"{re.escape(old)}(?![\w.:-])", lambda _: new, value)
+        if isinstance(value, dict):
+            return {k: move(v) for k, v in value.items()}
+        if isinstance(value, list | tuple):
+            return type(value)(move(v) for v in value)
+        return value
+
+    steps = []
+    for step in plan.steps:
+        sub = step.subskill
+        calls = tuple(c.model_copy(update={"args": move(dict(c.args))}) for c in sub.calls)
+        pattern = move(sub.page_url_pattern)
+        moved = sub.model_copy(update={"calls": calls, "page_url_pattern": pattern})
+        steps.append(replace(step, subskill=moved))
+    return ReplayPlan(steps=tuple(steps), final_url=move(plan.final_url))
 
 
 def page_changed(before: Observation, after: Observation) -> bool:

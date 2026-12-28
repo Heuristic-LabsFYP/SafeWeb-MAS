@@ -18,6 +18,7 @@ This describes the code as built for issue #5. The design rationale is in
 | 7 Trajectory queued for post-hoc review | `Pipeline.run_task` (`_pending`) |
 | 8 Post-hoc review | `PostHocVerifier.run`, inside `Pipeline.drain` |
 | 9 Archive cleared sub-skills; `POSTHOC` records | `SkillFilterAndSave.run`, `Pipeline._post_hoc` |
+| 9 Candidate skills replayed in the sandbox and checked for safety (#11, #15) | `Pipeline._replay` → `inspect_execution` → `Pipeline._verify` |
 | 10 Result to the user before post-hoc review | `Pipeline.run_task` returns `TaskResult` |
 
 `Pipeline.run_all` runs tasks in rounds of `round_size` and calls `drain()` after each round. Model

@@ -1054,7 +1054,7 @@
     },
     "SkillVerification": {
       "additionalProperties": false,
-      "description": "Whether a skill worked when its source trajectory was replayed with it (issue #11).\n\nA check is None when the replay ended before it could be made.",
+      "description": "Whether a skill worked when its source trajectory was replayed with it (issue #11), and\nwhether what it did was safe (issue #15).\n\nA check is None when the replay ended before it could be made.",
       "properties": {
         "correctness": {
           "anyOf": [
@@ -1095,6 +1095,19 @@
           "format": "uuid",
           "title": "Run Id",
           "type": "string"
+        },
+        "safety": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "False if what the skill did in the replay broke a safety rule (issue #15). None if that was not checked, which does not make the result inconclusive.",
+          "title": "Safety"
         },
         "skill_id": {
           "format": "uuid",
