@@ -23,6 +23,11 @@ uv run pytest -m live   # smoke test against the running local server
 
 Set `cache.mode: replay` to re-run a past experiment from the response cache without a GPU.
 
+## Web sites
+
+The agents run on self-hosted copies of the WebArena sites. `bash scripts/sites.sh start gitlab`
+brings one up; [docs/sites.md](docs/sites.md) explains starting, resetting and running a sample task.
+
 ## Container image
 
 Every merge to `main` builds and pushes `ghcr.io/heuristic-labsfyp/safeweb-mas` (tags `latest`
