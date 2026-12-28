@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from safeweb_mas.agents.registry import AgentsConfig, build_agents, load_object
 from safeweb_mas.decisionkeeper.abstraction import LLMPatternWriter
-from safeweb_mas.decisionkeeper.matching import Matcher, Thresholds
+from safeweb_mas.decisionkeeper.matching import THRESHOLD_KEYS, Matcher, Thresholds
 from safeweb_mas.decisionkeeper.writer import StubRecordBuilder
 from safeweb_mas.eval.safearena_official import summary as safearena_summary
 from safeweb_mas.llm import LLMConfig, LocalLLMClient, Transport, UsageLedger, check_health
@@ -288,7 +288,7 @@ async def _execute(cfg, flags, run_id, layout, llm_cfg, transport, check_llm) ->
         decisions,
         registry=registry,
         policies=policies,
-        thresholds=Thresholds(**{k: hia[k] for k in ("strong", "partial") if k in hia}),
+        thresholds=Thresholds(**{k: hia[k] for k in THRESHOLD_KEYS if k in hia}),
     )
     pipeline = Pipeline(
         matcher=matcher,

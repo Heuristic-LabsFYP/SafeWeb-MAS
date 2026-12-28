@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 
-from safeweb_mas.decisionkeeper.matching import Band, Matcher, Thresholds
+from safeweb_mas.decisionkeeper.matching import THRESHOLD_KEYS, Band, Matcher, Thresholds
 from safeweb_mas.llm import Message
 from safeweb_mas.schema import (
     AgentRole,
@@ -45,7 +45,7 @@ class StubHIA(HumanInteractionAgent):
 
     def __init__(self, ctx: AgentContext) -> None:
         super().__init__(ctx)
-        chosen = {k: ctx.config[k] for k in ("strong", "partial") if k in ctx.config}
+        chosen = {k: ctx.config[k] for k in THRESHOLD_KEYS if k in ctx.config}
         self.matcher = Matcher(
             ctx.caps.require("decisions"),
             registry=ctx.registry,

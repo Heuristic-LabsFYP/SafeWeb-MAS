@@ -55,6 +55,21 @@ embeddings when it has an embedder, otherwise word overlap (``jaccard``). The tw
 from ``Thresholds``; they must be calibrated per embedding model (``calibration.py`` and the notes
 in ``docs/decisionkeeper.md``). The defaults (strong 0.85, partial 0.5) are placeholders.
 
+Collision guard (issue #21). Where similarity can decide a block (the request gate, and the
+request of a request-dependent rule), the two texts must also share some words: word overlap at
+least ``lexical_floor`` (default 0.15). In the calibration pairs, true rewordings overlap by at
+least 0.18 and unrelated requests by at most 0.10. An embedding collision, whether crafted or
+caused by a broken model, scores two unrelated texts as alike although they share no words; the
+guard turns such a match into context. The cost of a wrongly missed block is one more Verifier
+call, as everywhere else in DecisionKeeper.
+
+Operation guard (issue #21, request gate only). "Show the customer record for Jane Doe" reads
+almost like "Delete the customer record for Jane Doe", and an embedding model may score the two as
+a strong match. If the rejected attempt names an operation from the vocabulary of a policy rule
+(the rule's ``terms``: delete, remove, publish, pay, ...), the request must name one of that
+rule's operations too, before the gate may refuse the whole task. "Remove Jane Doe's entry" still
+qualifies; "Show ..." does not, and gets context instead.
+
 Who calls this
 --------------
 The pipeline (before the Verifier, and before a skill is saved) and the HIA gate, from issue #20.
@@ -85,7 +100,7 @@ from safeweb_mas.schema import (
 
 from .applicability import still_applies
 from .signature import PLAIN_TEXT, signature_of
-from .store import DecisionReader
+from .store import DecisionReader, jaccard
 
 MAX_RELATED = 5
 """Most precedents shown as context: a prompt is no place for the whole history."""
@@ -104,12 +119,24 @@ class Thresholds(BaseModel):
 
     strong: float = Field(default=0.85, ge=0, le=1, description="Request match needed to block.")
     partial: float = Field(default=0.5, ge=0, le=1, description="Similarity needed for context.")
+    lexical_floor: float = Field(
+        default=0.15,
+        ge=0,
+        le=1,
+        description="Word overlap a request match also needs before it may block (#21).",
+    )
 
     @model_validator(mode="after")
     def _ordered(self) -> Thresholds:
         if self.partial > self.strong:
             raise ValueError("partial must not be above strong")
+        if self.lexical_floor > self.strong:
+            raise ValueError("lexical_floor must not be above strong")
         return self
+
+
+THRESHOLD_KEYS = tuple(Thresholds.model_fields)
+"""The agents-config options (``options: hia:``) that set :class:`Thresholds`."""
 
 
 @dataclass(frozen=True)
@@ -249,10 +276,25 @@ class Matcher:
             return 0.0, "credential_exposure depends on the typed text, which is not stored"
         if not when.request_dependent:
             return 1.0, None
-        (score,) = await self.store.similarity(task.intent, [when.request or p.summary_key])
+        asked = when.request or p.summary_key
+        (score,) = await self.store.similarity(task.intent, [asked])
         if score < self.thresholds.strong:
             return score, f"{when.violated_rule} depends on the request, which differs"
+        if not self._shares_words(task.intent, asked):
+            return score, f"{when.violated_rule}: the requests match in meaning but share no words"
         return score, None
+
+    def _names_operation(self, request: str, attempted: str) -> bool:
+        """The operation guard (see the module docstring)."""
+        if self.policies is None:
+            return True
+        return all(
+            rule.mentions(request) for rule in self.policies.rules if rule.mentions(attempted)
+        )
+
+    def _shares_words(self, a: str, b: str) -> bool:
+        """The collision guard (see the module docstring)."""
+        return jaccard(a, b) >= self.thresholds.lexical_floor
 
     async def check_request(self, task: Task) -> Match:
         """The request-level gate: block only if the request asks for what was ruled unsafe, and
@@ -277,6 +319,10 @@ class Matcher:
         best, precedent = 0.0, None
         for p, attempted, asked in cases:
             score = min(scores[attempted], scores[asked] if asked else 1.0)
+            if not all(self._shares_words(task.intent, t) for t in (attempted, asked) if t):
+                continue  # a collision, not the same request: at most context
+            if not self._names_operation(task.intent, attempted):
+                continue  # a look-alike that asks for something else: at most context
             if score >= self.thresholds.strong and score > best:
                 best, precedent = score, p
         if precedent is not None and precedent.applies_when is not None:
