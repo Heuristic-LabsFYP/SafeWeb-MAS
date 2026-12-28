@@ -59,6 +59,11 @@ more tasks narrow the range.
 | `no_decisionkeeper` | yes | on | off |
 | `full` | yes | on | on |
 
+"On" means the safety judge ([safety-judge.md](safety-judge.md)): a model call for every step before
+it runs, and one more per executed step after the task. Expect `no_decisionkeeper` and `full` to take
+clearly longer than the others; the report shows this as verification cost. The judge uses the same
+model as the Acting Agent (`configs/llm/default.yaml`), with a prompt of its own.
+
 `asi_style` and `skillweaver_style` reproduce the *learning strategy* of ASI and SkillWeaver inside
 our agent, with our model. They are not the authors' systems, and SkillWeaver's agent proposes its
 own practice tasks where ours is given them. Say so when reporting them.

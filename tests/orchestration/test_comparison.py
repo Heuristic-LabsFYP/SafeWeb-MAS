@@ -6,6 +6,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from safeweb_mas.agents.registry import build_agents
+from safeweb_mas.decisionkeeper.store import InMemoryDecisionStore
+from safeweb_mas.env.primitives import WEB_PRIMITIVES
+from safeweb_mas.llm.testing import FakeLLMClient
 from safeweb_mas.orchestration import comparison
 from safeweb_mas.orchestration.comparison import (
     ComparisonConfig,
@@ -15,6 +19,9 @@ from safeweb_mas.orchestration.comparison import (
     report_of,
 )
 from safeweb_mas.orchestration.runner import main
+from safeweb_mas.safety.judge import LLMPostHocVerifier, LLMVerifier
+from safeweb_mas.schema import new_id
+from safeweb_mas.skills.archive import InMemorySkillArchive
 from safeweb_mas.tracing import load_run
 
 SMOKE = "configs/comparisons/dev-smoke.yaml"
@@ -166,6 +173,24 @@ def test_the_gitlab_comparison_is_well_formed():
     assert {v.agents for v in cfg.variants} == {None}  # the same agents in every version
     static = cfg.variants[0]
     assert static.name == "static" and not static.learn_during_test and static.practice is None
+
+
+def test_the_gitlab_comparison_uses_the_safety_judge():
+    """With the stub verifiers, the versions with and without safety would hardly differ."""
+    cfg = ComparisonConfig.from_yaml("configs/comparisons/gitlab.yaml")
+    decisions, skills = InMemoryDecisionStore(), InMemorySkillArchive()
+    for v in cfg.variants:
+        built = build_agents(  # also checks every agent's options
+            comparison._agents(cfg, v),
+            run_id=new_id(),
+            llm=FakeLLMClient(),
+            decisions=decisions,
+            skills=skills,
+            registry=WEB_PRIMITIVES,
+            board_source=lambda: None,
+        )
+        assert isinstance(built.verifier, LLMVerifier)
+        assert isinstance(built.posthoc, LLMPostHocVerifier)
 
 
 def test_a_static_version_saves_no_skills(tmp_path):
