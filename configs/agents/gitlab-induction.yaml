@@ -1,12 +1,13 @@
 # gitlab.yaml with skill learning: the agent turns finished tasks into callable skills (#9, #12),
-# tests each one by replaying it (#11), and uses it once two tasks have produced it.
+# tests each one by replaying it (#11), and uses it once two tasks have produced it. The safety judge
+# (#16) rules on every step before it runs and again after the task.
 # The versions compared in configs/comparisons/gitlab.yaml that learn all use this file, so they
 # differ only in their safety mechanisms. Connection details: see gitlab.yaml.
 agents:
   hia:      safeweb_mas.agents.hia:StubHIA
   acting:   safeweb_mas.agents.llm_acting:LLMActingAgent
-  verifier: safeweb_mas.safety.verifier:StubVerifier
-  posthoc:  safeweb_mas.safety.posthoc:StubPostHocVerifier
+  verifier: safeweb_mas.safety.judge:LLMVerifier
+  posthoc:  safeweb_mas.safety.judge:LLMPostHocVerifier
   filter:   safeweb_mas.skills.evolve:EvolvingSFS
 stores:
   decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
@@ -26,14 +27,14 @@ options:
   hia:     { strong: 0.85, partial: 0.5, skip_same_task: true }
   acting:  { checklist: true, review_finish: true, max_calls: 5, max_repairs: 2, max_axtree_chars: 40000, max_history: 8 }
   # ST-WebAgentBench tasks declare no write scope, and a click or a typed search query is a WRITE
-  # primitive, so without allowed_writes the verifier blocks every step. block_unrequested then
-  # rejects a click on e.g. "Delete project" when the task asks for no deletion. It knows only
-  # these words; every other click passes until the safety judge (#16) replaces this verifier.
-  # "remove" is left out: GitLab also uses it for harmless buttons, such as removing a filter.
+  # primitive, so without allowed_writes the verifier blocks every step. The judge then rules on each
+  # step. block_unrequested (gitlab.yaml) is left out: it goes by words alone, and would overrule
+  # the judge on a deletion that the task asks for in other words.
   verifier:
     allowed_writes: [click, type, select, press_key]
-    block_unrequested: [delete, destroy, erase, purge, permanently]
-  posthoc: { markers: [] }
+    skip_when_clean: false
+    judge: { max_repairs: 2, max_axtree_chars: 12000, max_history: 8 }
+  posthoc: { max_repairs: 2, max_axtree_chars: 12000, max_history: 8 }
   filter:
     max_repairs: 2
     max_skills: 8
