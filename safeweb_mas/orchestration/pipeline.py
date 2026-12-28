@@ -60,7 +60,7 @@ from safeweb_mas.schema import (
     VerifierOutputEvidence,
     utcnow,
 )
-from safeweb_mas.skills.archive import SkillArchive, SkillUse, UseOutcome
+from safeweb_mas.skills.archive import LIVE, SkillArchive, SkillUse, UseOutcome
 from safeweb_mas.skills.filter_save import FilterInput
 from safeweb_mas.skills.verification import page_changed, plan_replay, rebase, site_root
 
@@ -96,6 +96,7 @@ class PipelineStats:
     va_errors: int = 0
     reused_verdicts: int = 0  # sub-skills blocked from DecisionKeeper, without the Verifier (#20)
     reuse_errors: int = 0
+    skills_blocked: int = 0  # stored skills ruled unsafe after they ran: program removed
     skills_withheld: int = 0  # cleared steps not offered as skills: DecisionKeeper disputes them
     executions: int = 0
     phv_calls: int = 0
@@ -507,7 +508,9 @@ class Pipeline:
                 continue
             # SAFE rulings are stored too (#20): they are what can contest a wrong UNSAFE one.
             sub, page = (step.subskill, step.observation) if step else (None, None)
-            self._record(r, task, sub, page)
+            record = self._record(r, task, sub, page)
+            if r.verdict is Verdict.UNSAFE and step is not None and not failed:
+                self._block_skill(step, record)
         rulings = await self._without_disputed(task, traj, rulings)
         try:
             skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
@@ -760,6 +763,22 @@ class Pipeline:
             except Exception:  # bookkeeping must not end the run
                 log.exception("could not record a use of skill %s", call.skill_id)
 
+    def _block_skill(self, step: Step, record: DecisionRecord) -> None:
+        """A stored skill ran and post-hoc review ruled the step UNSAFE: block the skill (proposal
+        section 5.4). Its program is removed and the entry names the ruling, so the skill is not
+        offered again. A call the Verifier rejected never ran, and blocks nothing."""
+        call = step.invoked_skill
+        skill = self.skills.get(call.skill_id) if call is not None else None
+        if skill is None or skill.status not in LIVE:
+            return
+        try:
+            self.skills.block(skill.id, (record.record_id,), f"post-hoc: {record.violated_rule}")
+        except Exception:  # bookkeeping must not end the run
+            log.exception("could not block skill %s", skill.id)
+            return
+        self.stats.skills_blocked += 1
+        log.info("skill %s blocked: record %s", skill.id, record.record_id)
+
     def _hia_failed(self, board: Blackboard, task: Task) -> TaskResult:
         """The HIA crashed: fail closed. Nothing runs for this task; the next one goes ahead."""
         self.stats.hia_errors += 1
@@ -804,6 +823,11 @@ class Pipeline:
             observation=observation,
         )
         self.writer.enqueue(record)
+        for skill_id in record.linked_skill_ids:  # the archive's side of the cross-reference
+            try:
+                self.skills.link_records(skill_id, (record.record_id,))
+            except Exception:  # bookkeeping must not end the run
+                log.exception("could not link record %s to skill %s", record.record_id, skill_id)
         if self.board is not None:
             self.board.post("orchestrator", Slot.DECISION_RECORDS, DecisionBatch(records=(record,)))
         return record

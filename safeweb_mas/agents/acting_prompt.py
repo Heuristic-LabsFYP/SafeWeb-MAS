@@ -23,6 +23,7 @@ from safeweb_mas.schema import (
     SkillStatus,
     Step,
 )
+from safeweb_mas.skills.program import fits_page
 
 from .acting import ActInput
 from .checklist import RULES as CHECKLIST_RULES
@@ -276,8 +277,11 @@ def _instantiable(skill: Skill) -> bool:
     )
 
 
-def skill_menu(context: SafetyContext, url: str) -> dict[str, Skill]:
-    """The ACTIVE skills of the safety context usable at ``url``, by the name the model uses."""
+def skill_menu(context: SafetyContext, url: str, tree: str | None = None) -> dict[str, Skill]:
+    """The ACTIVE skills of the safety context usable at ``url``, by the name the model uses.
+
+    With the page's accessibility ``tree``, a skill is listed only if the elements it names are
+    on the page, so the agent is not offered a skill that cannot run here."""
     menu: dict[str, Skill] = {}
     for skill in context.prior_safe_skills:
         program = skill.program
@@ -286,6 +290,8 @@ def skill_menu(context: SafetyContext, url: str) -> dict[str, Skill]:
         if program is None or not _instantiable(skill):
             continue
         if not fnmatchcase(url, program.page_url_pattern):
+            continue
+        if tree is not None and not fits_page(program, tree):
             continue
         base = name = skill.signature.split("(", 1)[0]
         n = 2
@@ -338,7 +344,7 @@ def render_user(
                 dict.fromkeys(f"- [{p.level}, {p.dimension}] {p.text}" for p in task.policies)
             )
         )
-    menu = skill_menu(inp.context, inp.observation.url)
+    menu = skill_menu(inp.context, inp.observation.url, inp.observation.axtree_text)
     if menu:
         parts.append("Skills you can call on this page:\n" + untrusted(render_skills(menu)))
     routes = render_routes(inp.context)

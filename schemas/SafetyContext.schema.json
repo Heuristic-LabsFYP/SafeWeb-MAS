@@ -531,6 +531,26 @@
       "title": "Domain",
       "type": "string"
     },
+    "ElementTarget": {
+      "additionalProperties": false,
+      "description": "What a page element is called: its role and label in the accessibility tree.\n\nElement ids (``bid``) are numbered per page load, so the same button has another id on the\nnext project's page. A stored skill therefore also keeps the name of each element it acts on,\nand is pointed at the element of that name when it is called.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "role": {
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "name"
+      ],
+      "title": "ElementTarget",
+      "type": "object"
+    },
     "GateDecision": {
       "additionalProperties": false,
       "description": "The HIA's three-tier match decision (proposal \u00a75.2.1, step 3).",
@@ -702,6 +722,18 @@
           },
           "title": "Refs",
           "type": "object"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElementTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "In a stored skill: the element ``bid`` stood for when the skill was learned."
         },
         "when": {
           "anyOf": [

@@ -70,6 +70,7 @@ from safeweb_mas.schema import (
     SubSkill,
     Tier,
 )
+from safeweb_mas.skills.program import without_targets
 
 LIVE_SKILLS = frozenset({SkillStatus.CANDIDATE, SkillStatus.ACTIVE})
 
@@ -203,7 +204,8 @@ def linked_skills(
         return signature.matches(own) or (
             sub is not None
             and skill.domain is signature.domain
-            and (program.calls, program.page_url_pattern) == (sub.calls, sub.page_url_pattern)
+            and (without_targets(program.calls), program.page_url_pattern)
+            == (sub.calls, sub.page_url_pattern)
         )
 
     return tuple(

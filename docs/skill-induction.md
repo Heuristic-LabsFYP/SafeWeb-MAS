@@ -19,7 +19,9 @@ never executed.
    It also leaves out accessibility trees and screenshots and shortens titles and summaries.
    Trajectories that did not succeed are not induced from.
 2. **Propose** (`SkillInducer`). The model (FILTER role) receives the task, the cleaned steps
-   (fenced as untrusted) and only the primitives those steps used. It replies with an
+   (fenced as untrusted) and only the primitives those steps used. Each call is shown with the
+   element it acted on (`click({"bid": "264"}) on link 'Explore'`): an id alone does not say what
+   a step did, and the model then finds nothing worth saving. It replies with an
    `InductionReply`, in which task-specific values become typed inputs.
 3. **Static checks** (`check_proposal`). A proposal is admitted only if all of these hold:
    - its source steps exist, are consecutive and are on one page;
@@ -37,6 +39,21 @@ never executed.
 4. **Emit**. Admitted proposals become `Skill(status=CANDIDATE)` entries with provenance. The
    skill library (#10) decides when they become ACTIVE, which is what makes them retrievable, after
    [functional verification](functional-verification.md) (#11).
+
+## Elements by name
+
+Element ids (`bid`) are numbered per page load, so the "New issue" button has another id in the
+next project. An admitted skill therefore also stores, for every call that names an element, its
+role and label on the page it was learned on (`PrimitiveCall.target`). When the Acting Agent calls
+the skill, `retarget` points each call at the element of that role and label on the current page:
+
+- the element the skill was learned on is still there under the same name: its id is kept;
+- exactly one element has that role and label: its id is used;
+- none, or several: the call is refused and the agent is told why. A skill never guesses.
+
+A skill whose elements are not on the current page is not offered there. An element without a
+label has no target and is used by its id, as before. The Verifier still rules on the concrete
+calls, so naming an element gives a skill no way around it.
 
 The replay check is the safety property: induction can re-express only behaviour that was executed
 and cleared. It cannot add a primitive, a call or a target element.

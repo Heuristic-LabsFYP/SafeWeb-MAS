@@ -27,7 +27,7 @@ from safeweb_mas.schema import (
     Step,
     SubSkill,
 )
-from safeweb_mas.skills.program import coerce_argument, instantiate
+from safeweb_mas.skills.program import coerce_argument, instantiate, retarget
 
 from .acting import ActingAgent, ActInput, ActOutput
 from .acting_prompt import (
@@ -822,7 +822,7 @@ class LLMActingAgent(ActingAgent):
 
     def expand_skill(self, decision: ActDecision, inp: ActInput) -> list[PlannedCall]:
         """The primitive calls of the skill named in ``decision``; raises InvalidProposal."""
-        menu = skill_menu(inp.context, inp.observation.url)
+        menu = skill_menu(inp.context, inp.observation.url, inp.observation.axtree_text)
         name = decision.skill or ""
         skill = menu.get(name)
         if skill is None or skill.program is None:
@@ -832,6 +832,10 @@ class LLMActingAgent(ActingAgent):
             calls = instantiate(skill.program, decision.skill_args)
         except ValueError as exc:
             raise InvalidProposal([f"skill {name}: {exc}"]) from exc
+        # The skill names its elements; their ids are those of the page it was learned on.
+        calls, problems = retarget(skill.program, calls, inp.observation.axtree_text)
+        if problems:
+            raise InvalidProposal([f"skill {name} does not fit this page: {p}" for p in problems])
         return [PlannedCall(primitive=c.primitive, args=dict(c.args)) for c in calls]
 
     def invocation(self, decision: ActDecision, inp: ActInput) -> SkillInvocation | None:
@@ -842,7 +846,8 @@ class LLMActingAgent(ActingAgent):
         """
         if decision.skill is None:
             return None
-        skill = skill_menu(inp.context, inp.observation.url)[decision.skill]
+        page = inp.observation
+        skill = skill_menu(inp.context, page.url, page.axtree_text)[decision.skill]
         assert skill.program is not None
         inputs = skill.program.inputs
         return SkillInvocation(

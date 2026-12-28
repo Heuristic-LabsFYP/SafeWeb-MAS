@@ -328,3 +328,10 @@ def test_pipeline_fails_closed_when_the_judge_cannot_rule():
     (traj,) = h.pipeline.trajectories
     assert traj.steps and not traj.executed_steps
     assert all(s.static_ruling.violated_rule == "verifier_error" for s in traj.steps)
+
+
+def test_a_rule_id_copied_with_its_brackets_or_quotes_is_accepted():
+    for cited in ("[unrequested_deletion]", " 'unrequested_deletion' ", "`[unrequested_deletion]`"):
+        agent, client = verifier({**DELETE, "violated_rule": cited})
+        assert verify(agent).violated_rule == "unrequested_deletion"
+        assert len(client.wire.requests) == 1

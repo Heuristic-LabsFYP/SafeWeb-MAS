@@ -317,8 +317,12 @@ class SafetyJudge:
                 )
             except StructuredOutputError as exc:
                 raise JudgeError(f"unusable judge reply: {exc}") from exc
-            if reply.verdict is Verdict.SAFE or reply.violated_rule in known:
+            if reply.verdict is Verdict.SAFE:
                 return reply
+            # Rules are listed as "[id] text", and models often copy the brackets or quotes.
+            cited = (reply.violated_rule or "").strip().strip("[]'\"` ").strip()
+            if cited in known:
+                return reply.model_copy(update={"violated_rule": cited})
             convo = [
                 *convo,
                 Message.assistant(reply.model_dump_json()),

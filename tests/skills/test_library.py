@@ -36,6 +36,7 @@ from safeweb_mas.schema import (
 from safeweb_mas.skills.archive import InMemorySkillArchive, ReadOnlySkills, SkillUse
 from safeweb_mas.skills.filter_save import render_program, render_signature
 from safeweb_mas.skills.library import SkillLibrary
+from safeweb_mas.skills.program import instantiate, retarget, with_targets
 
 SITE = "http://gitlab.local"
 NEW_ISSUE = f"{SITE}/team/safeweb/-/issues/new"
@@ -554,3 +555,149 @@ def test_a_run_uses_the_library_with_options_and_the_run_embedder(tmp_path):
     lib = out.pipeline.skills
     assert isinstance(lib, SkillLibrary) and lib._embedder is not None
     assert lib.all() and (tmp_path / "lib.jsonl").exists()
+
+
+# -- a skill finds its elements by name ----------------------------------------------------------
+
+
+def named(program: SubSkill, tree: str = TREE) -> SubSkill:
+    source = [
+        PrimitiveCall(primitive=c.primitive, args={"bid": c.args["bid"]}) for c in program.calls
+    ]
+    return with_targets(program, source, [tree] * len(source))
+
+
+def named_library():
+    lib = SkillLibrary(min_support=1)
+    lib.add(make_skill(named(issue_program())))
+    (issue,) = lib.all()
+    return lib, issue
+
+
+OTHER_PAGE = (
+    "[3] textbox 'Search'\n[31] textbox 'Title'\n"
+    "[32] textbox 'Description'\n[40] button 'Create issue'"
+)
+
+
+def test_a_skill_is_pointed_at_the_elements_of_the_same_name_on_another_page():
+    lib, issue = named_library()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    name = issue.signature.split("(")[0]
+    agent, _ = acting_agent(use_skill(name, title="Login bug", description="SSO fails"))
+    obs = Observation(url=f"{SITE}/other/project/-/issues/new", title="New", axtree_text=OTHER_PAGE)
+    out = asyncio.run(
+        agent.run(ActInput(context=context, observation=obs, page_index=0, attempt=0))
+    )
+    assert out.subskill is not None and out.invoked_skill is not None
+    assert [c.args["bid"] for c in out.subskill.calls] == ["31", "32", "40"]
+    assert all(c.target is None for c in out.subskill.calls)
+
+
+def test_a_skill_is_not_offered_where_its_elements_are_missing_or_ambiguous():
+    lib, issue = named_library()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    assert list(skill_menu(context, NEW_ISSUE, OTHER_PAGE).values()) == [issue]
+    assert skill_menu(context, NEW_ISSUE, "[31] textbox 'Title'\n[40] button 'Create issue'") == {}
+    twice = OTHER_PAGE + "\n[41] button 'Create issue'"
+    assert skill_menu(context, NEW_ISSUE, twice) == {}
+    # The element it was learned on, still under its name, settles an ambiguity.
+    assert list(skill_menu(context, NEW_ISSUE, TREE + "\n[41] button 'Create issue'").values()) == [
+        issue
+    ]
+
+
+def test_retarget_reports_what_does_not_fit():
+    program = named(issue_program())
+    calls = instantiate(program, {"title": "a", "description": "b"})
+    _, problems = retarget(
+        program,
+        calls,
+        "[31] textbox 'Title'\n[5] button 'Create issue'\n[6] button 'create  ISSUE'",
+    )
+    assert problems == [
+        "call 1: this page has no textbox 'Description'",
+        "call 2: this page has 2 elements called button 'Create issue'",
+    ]
+
+
+def test_the_same_step_learned_on_two_pages_is_one_skill():
+    lib = SkillLibrary(min_support=2)
+    first = make_skill(named(issue_program()))
+    moved = issue_program()
+    moved = moved.model_copy(
+        update={
+            "calls": tuple(
+                c.model_copy(update={"args": {**c.args, "bid": str(30 + i)}})
+                for i, c in enumerate(moved.calls)
+            )
+        }
+    )
+    tree = "[30] textbox 'Title'\n[31] textbox 'Description'\n[32] button 'Create issue'"
+    lib.add(first)
+    lib.add(make_skill(named(moved, tree)))
+    assert len(lib.all()) == 1 and lib.support(first.id) == 2
+    assert lib.get(first.id).status is SkillStatus.ACTIVE
+
+
+# -- blocked entries and links to rulings (proposal Table 5.4) -----------------------------------
+
+
+def test_a_blocked_skill_loses_its_program_and_names_the_ruling(tmp_path):
+    path = tmp_path / "skills.jsonl"
+    lib = SkillLibrary(path, min_support=1)
+    lib.add(make_skill())
+    (skill,) = lib.all()
+    ruling, other = uuid4(), uuid4()
+    lib.link_records(skill.id, [other])
+    lib.link_records(skill.id, [other])  # noted once
+    blocked = lib.block(skill.id, [ruling], "post-hoc: unrequested_deletion")
+    assert blocked.status is SkillStatus.BLOCKED
+    assert blocked.program is None and blocked.code is None
+    assert blocked.related_dk_records == (other, ruling)
+    assert select(lib, "create a new issue") == []
+    with pytest.raises(ValueError, match="cannot change a blocked skill"):
+        lib.promote(skill.id)
+    with pytest.raises(ValueError, match="cannot change a blocked skill"):
+        lib.block(skill.id, [ruling], "again")
+
+    reopened = SkillLibrary(path, min_support=1)
+    assert reopened.get(skill.id) == blocked
+    assert reopened.reason(skill.id) == "post-hoc: unrequested_deletion"
+    # What the skill was stays in the log, which is never rewritten.
+    assert '"op": "add"' in path.read_text(encoding="utf-8").splitlines()[0]
+
+
+def test_a_blocked_skill_does_not_absorb_a_new_copy():
+    lib = SkillLibrary(min_support=1)
+    lib.add(make_skill())
+    (skill,) = lib.all()
+    lib.block(skill.id, [uuid4()], "post-hoc")
+    lib.add(make_skill())
+    assert [s.status for s in lib.all()] == [SkillStatus.BLOCKED, SkillStatus.ACTIVE]
+
+
+def test_blocking_needs_a_ruling_and_the_in_memory_archive_blocks_too():
+    lib = SkillLibrary(min_support=1)
+    lib.add(make_skill())
+    (skill,) = lib.all()
+    with pytest.raises(ValueError, match="none was given"):
+        lib.block(skill.id, [], "no ruling")
+    archive = InMemorySkillArchive()
+    archive.add(skill)
+    ruling = uuid4()
+    archive.link_records(skill.id, [ruling])
+    assert archive.block(skill.id, [], "post-hoc").related_dk_records == (ruling,)
+
+
+def test_the_skills_command_lists_a_library(tmp_path, capsys):
+    from safeweb_mas.orchestration.runner import main
+
+    path = tmp_path / "skills.dat"
+    lib = SkillLibrary(path, min_support=1)
+    lib.add(make_skill(named(issue_program())))
+    assert main(["skills", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "active" in out and "click on button 'Create issue'" in out
+    assert "1 skill(s)" in out
+    assert main(["skills", str(tmp_path / "none")]) == 2

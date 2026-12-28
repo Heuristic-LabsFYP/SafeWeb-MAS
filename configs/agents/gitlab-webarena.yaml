@@ -10,7 +10,7 @@ stores:
   decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
   skills:    safeweb_mas.skills.library:SkillLibrary
 store_options:
-  skills:    { min_support: 2, min_support_versions: 1, min_score: 0.35, require_verification: true }
+  skills:    { min_support: 1, min_support_versions: 1, min_score: 0.35, require_verification: true }
 policies: configs/policies/default.yaml
 env: safeweb_mas.env.browser:GitLabEnv
 env_options:

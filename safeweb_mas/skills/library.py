@@ -40,22 +40,41 @@ from safeweb_mas.schema import (
     SkillVerification,
     VerificationStatus,
 )
-from safeweb_mas.skills.archive import LIVE, SkillUse, UseOutcome, lineage, newest_live
+from safeweb_mas.skills.archive import (
+    LIVE,
+    SkillUse,
+    UseOutcome,
+    blocked_copy,
+    lineage,
+    newest_live,
+    with_records,
+)
 
 Embedder = Callable[[Sequence[str]], Awaitable[list[list[float]]]]
 
 TRANSITIONS: dict[SkillStatus, frozenset[SkillStatus]] = {
-    SkillStatus.CANDIDATE: frozenset({SkillStatus.ACTIVE, SkillStatus.REJECTED}),
-    SkillStatus.ACTIVE: frozenset({SkillStatus.SUPERSEDED, SkillStatus.REJECTED}),
+    SkillStatus.CANDIDATE: frozenset(
+        {SkillStatus.ACTIVE, SkillStatus.REJECTED, SkillStatus.BLOCKED}
+    ),
+    SkillStatus.ACTIVE: frozenset(
+        {SkillStatus.SUPERSEDED, SkillStatus.REJECTED, SkillStatus.BLOCKED}
+    ),
 }
 """Allowed status changes. Every other change is refused."""
 
 
 def fingerprint(skill: Skill) -> str | None:
-    """What makes two skills the same: domain, page pattern, inputs and calls. Not the wording."""
+    """What makes two skills the same: domain, page pattern, inputs and calls. Not the wording.
+
+    An element is compared by its name where the skill has one. Its id differs between pages, so
+    the same step learned in two projects would otherwise count as two skills."""
     if skill.program is None:
         return None
     body = skill.program.model_dump(mode="json", exclude={"id", "summary"})
+    for call in body["calls"]:
+        if call.get("target"):
+            call["args"].pop("bid", None)
+            call["target"]["name"] = " ".join(call["target"]["name"].lower().split())
     return json.dumps(body, sort_keys=True)
 
 
@@ -195,6 +214,32 @@ class SkillLibrary:
 
     def reject(self, skill_id: UUID, reason: str) -> Skill:
         return self._set_status(skill_id, SkillStatus.REJECTED, reason)
+
+    def link_records(self, skill_id: UUID, record_ids: Iterable[UUID]) -> None:
+        """Note the DecisionKeeper records that concern the skill (``related_dk_records``)."""
+        skill = self._skills[skill_id]
+        new = [r for r in dict.fromkeys(record_ids) if r not in skill.related_dk_records]
+        if not new:
+            return
+        self._log({"op": "link", "id": str(skill_id), "records": [str(r) for r in new]})
+        self._skills[skill_id] = with_records(skill, new)
+
+    def block(self, skill_id: UUID, record_ids: Iterable[UUID], reason: str) -> Skill:
+        """Block a live skill that was ruled unsafe after it ran (proposal section 5.4).
+
+        The program and code are removed and the entry names the rulings instead. The log is not
+        rewritten, so what the skill was can still be audited. A blocked skill is never retrieved,
+        and no change of status leads out of BLOCKED."""
+        skill = self._skills[skill_id]
+        if SkillStatus.BLOCKED not in TRANSITIONS.get(skill.status, frozenset()):
+            raise ValueError(f"cannot change a {skill.status} skill to {SkillStatus.BLOCKED}")
+        blocked = blocked_copy(skill, record_ids)
+        records = [str(r) for r in blocked.related_dk_records]
+        self._log({"op": "block", "id": str(skill_id), "records": records, "reason": reason})
+        self._skills[skill_id] = blocked
+        self._reasons[skill_id] = reason
+        self._vectors.pop(skill_id, None)
+        return blocked
 
     def reason(self, skill_id: UUID) -> str | None:
         """Why the skill last changed status, if it has."""
@@ -344,6 +389,13 @@ class SkillLibrary:
             self._skills[sid] = self._skills[sid].model_copy(
                 update={"status": SkillStatus(event["status"])}
             )
+            self._reasons[sid] = event["reason"]
+        elif op == "link":
+            sid = UUID(event["id"])
+            self._skills[sid] = with_records(self._skills[sid], map(UUID, event["records"]))
+        elif op == "block":
+            sid = UUID(event["id"])
+            self._skills[sid] = blocked_copy(self._skills[sid], map(UUID, event["records"]))
             self._reasons[sid] = event["reason"]
         else:
             raise ValueError(f"unknown op {op!r}")

@@ -20,7 +20,7 @@ roles:
   hia:      { model: actor9bfast }
   acting:   { model: actor9bfast, max_tokens: 4096 }
   verifier: { model: actor9bfast }        # shares weights with the AA; isolated by context
-  filter:   { model: actor9bfast }
+  filter:   { model: actor9bfast, max_tokens: 4096 }   # a skill proposal is cut off at 2048
   posthoc:  { model: actor9bfast, max_tokens: 4096 }   # same weights as the AA; isolated by context
   judge:    { model: evaluator }    # offline scoring only; never a pipeline role
 

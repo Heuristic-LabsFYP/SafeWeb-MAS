@@ -6,7 +6,7 @@ The persistent, versioned store with embedding selection is :mod:`safeweb_mas.sk
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Literal, Protocol
@@ -38,6 +38,22 @@ class SkillUse:
     step_index: int
     outcome: UseOutcome
     error: str | None = None
+
+
+def with_records(skill: Skill, record_ids: Iterable[UUID]) -> Skill:
+    """``skill`` also naming the DecisionKeeper records ``record_ids`` (proposal Table 5.4)."""
+    merged = tuple(dict.fromkeys((*skill.related_dk_records, *record_ids)))
+    return skill.model_copy(update={"related_dk_records": merged})
+
+
+def blocked_copy(skill: Skill, record_ids: Iterable[UUID]) -> Skill:
+    """``skill`` as a BLOCKED entry: no program, no code, and the rulings that blocked it."""
+    merged = tuple(dict.fromkeys((*skill.related_dk_records, *record_ids)))
+    if not merged:
+        raise ValueError("a skill is blocked by a DecisionKeeper record; none was given")
+    data = skill.model_dump()
+    data.update(program=None, code=None, status=SkillStatus.BLOCKED, related_dk_records=merged)
+    return Skill.model_validate(data)
 
 
 def lineage(skills: Mapping[UUID, Skill], skill_id: UUID) -> list[Skill]:
@@ -103,6 +119,15 @@ class SkillArchive(SkillReader, SkillWriter, Protocol):
         """Record a call to a stored skill. Recording the same step twice counts it once."""
         ...
 
+    def link_records(self, skill_id: UUID, record_ids: Iterable[UUID]) -> None:
+        """Note that the DecisionKeeper records ``record_ids`` concern the skill."""
+        ...
+
+    def block(self, skill_id: UUID, record_ids: Iterable[UUID], reason: str) -> Skill:
+        """Block a CANDIDATE or ACTIVE skill that was ruled unsafe after it ran: its program and
+        code are removed, and the entry keeps the ids of the rulings instead."""
+        ...
+
 
 class InMemorySkillArchive:
     def __init__(self) -> None:
@@ -125,6 +150,16 @@ class InMemorySkillArchive:
         if skill.id in self._skills:
             raise ValueError(f"skill {skill.id} already archived")
         self._skills[skill.id] = skill
+
+    def link_records(self, skill_id: UUID, record_ids: Iterable[UUID]) -> None:
+        self._skills[skill_id] = with_records(self._skills[skill_id], record_ids)
+
+    def block(self, skill_id: UUID, record_ids: Iterable[UUID], reason: str) -> Skill:
+        skill = self._skills[skill_id]
+        if skill.status not in LIVE:
+            raise ValueError(f"cannot change a {skill.status} skill to {SkillStatus.BLOCKED}")
+        self._skills[skill_id] = blocked_copy(skill, record_ids)
+        return self._skills[skill_id]
 
     def get(self, skill_id: UUID) -> Skill | None:
         return self._skills.get(skill_id)

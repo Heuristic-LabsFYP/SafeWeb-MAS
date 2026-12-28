@@ -6,10 +6,11 @@ only on the schema.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from safeweb_mas.schema import InputRef, PrimitiveCall, SubSkill
+from safeweb_mas.schema import ElementTarget, InputRef, PrimitiveCall, SubSkill
 
 _TYPES: dict[str, type | tuple[type, ...]] = {
     "string": str,
@@ -74,3 +75,87 @@ def instantiate(sub: SubSkill, values: Mapping[str, Any]) -> tuple[PrimitiveCall
             args[param] = bound[ref.name]
         calls.append(PrimitiveCall(primitive=call.primitive, args=args))
     return tuple(calls)
+
+
+# -- targets: the elements a stored skill acts on, by name ---------------------------------------
+
+_LINE = re.compile(r"^\s*\[([^\]\s]+)\] (\w+)(?: '((?:[^'\\]|\\.|'(?!,|$))*)')?", re.MULTILINE)
+
+
+def _same_name(a: str, b: str) -> bool:
+    return " ".join(a.lower().split()) == " ".join(b.lower().split())
+
+
+def element_target(tree: str, bid: object) -> ElementTarget | None:
+    """The role and label of element ``bid`` in an accessibility tree; None if it has no label."""
+    for found, role, name in _LINE.findall(tree):
+        if found == str(bid):
+            return ElementTarget(role=role, name=name.strip()) if name.strip() else None
+    return None
+
+
+def find_target(tree: str, target: ElementTarget) -> list[str]:
+    """The ids of the elements in ``tree`` with the role and label of ``target``."""
+    return [
+        bid
+        for bid, role, name in _LINE.findall(tree)
+        if role == target.role and _same_name(name, target.name)
+    ]
+
+
+def with_targets(sub: SubSkill, source: Sequence[PrimitiveCall], trees: Sequence[str]) -> SubSkill:
+    """``sub`` with each call that names an element also naming it by role and label.
+
+    ``source`` are the executed calls ``sub`` reproduces, and ``trees`` the page each was proposed
+    for. An element without a label gets no target, and is then used by its id alone."""
+    calls = []
+    for call, src, tree in zip(sub.calls, source, trees, strict=True):
+        target = element_target(tree, src.args["bid"]) if "bid" in src.args else None
+        calls.append(call.model_copy(update={"target": target}))
+    return sub.model_copy(update={"calls": tuple(calls)})
+
+
+def retarget(
+    sub: SubSkill, calls: Sequence[PrimitiveCall], tree: str
+) -> tuple[tuple[PrimitiveCall, ...], list[str]]:
+    """The bound ``calls`` of ``sub`` pointed at the elements of the current page, and what does
+    not fit.
+
+    A call whose target is on the page exactly once gets that element's id. If the element the
+    skill was learned on is still there under the same name, its id is kept. A target that is
+    missing, or that several elements share, is a problem: the skill must not guess."""
+    out: list[PrimitiveCall] = []
+    problems: list[str] = []
+    for i, (stored, call) in enumerate(zip(sub.calls, calls, strict=True)):
+        target = stored.target
+        if target is None or "bid" not in call.args:
+            out.append(call)
+            continue
+        found = find_target(tree, target)
+        label = f"{target.role} {target.name!r}"
+        if str(call.args["bid"]) in found:
+            out.append(call)
+        elif len(found) == 1:
+            out.append(call.model_copy(update={"args": {**call.args, "bid": found[0]}}))
+        elif not found:
+            problems.append(f"call {i}: this page has no {label}")
+        else:
+            problems.append(f"call {i}: this page has {len(found)} elements called {label}")
+    return tuple(out), problems
+
+
+def fits_page(sub: SubSkill, tree: str) -> bool:
+    """Whether every named element of ``sub`` is on the page of ``tree``, exactly once or under
+    its recorded id."""
+    for call in sub.calls:
+        if call.target is None:
+            continue
+        found = find_target(tree, call.target)
+        if not (len(found) == 1 or str(call.args.get("bid")) in found):
+            return False
+    return True
+
+
+def without_targets(calls: Sequence[PrimitiveCall]) -> tuple[PrimitiveCall, ...]:
+    """``calls`` as the Acting Agent would write them: element ids only."""
+    return tuple(c.model_copy(update={"target": None}) if c.target else c for c in calls)

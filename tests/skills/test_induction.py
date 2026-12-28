@@ -411,3 +411,45 @@ def test_inducing_sfs_archives_candidates_from_cleared_steps_only():
 def test_inducing_sfs_rejects_unknown_options():
     with pytest.raises(ValueError, match="extra"):
         InductionOptions.model_validate({"max_repair": 1})
+
+
+# -- elements by name ---------------------------------------------------------------------------
+
+FORM = "[7] textbox 'Title'\n[8] textbox 'Description'\n[9] image\n[20] button 'Create issue'"
+
+
+def named_trajectory():
+    """The sample trajectory, with a page that names the elements of its last step."""
+    traj = sample_trajectory()
+    last = traj.steps[-1]
+    seen = last.observation.model_copy(update={"axtree_text": FORM})
+    return traj.model_copy(
+        update={"steps": (*traj.steps[:-1], last.model_copy(update={"observation": seen}))}
+    )
+
+
+def test_the_model_is_shown_what_each_element_is():
+    agent, client = inducer(reply())
+    asyncio.run(agent.induce(named_trajectory()))
+    shown = client.wire.requests[0]["messages"][1]["content"]
+    assert """click({"bid": "20"}) on button 'Create issue'""" in shown
+    assert "on textbox 'Title'" in shown
+
+
+def test_an_induced_skill_records_the_names_of_its_elements():
+    sub, problems = check(new_issue_proposal(), named_trajectory())
+    assert problems == [] and sub is not None
+    assert [(c.target.role, c.target.name) for c in sub.calls] == [
+        ("textbox", "Title"),
+        ("textbox", "Description"),
+        ("button", "Create issue"),
+    ]
+    # A skill is still called with element ids only: the names are for finding them.
+    calls = instantiate(sub, {"title": "a", "description": "b"})
+    assert all(c.target is None for c in calls)
+
+
+def test_an_element_without_a_label_keeps_its_id_only():
+    sub, problems = check(search_proposal())  # the sample page does not list element 12
+    assert problems == [] and sub is not None
+    assert sub.calls[0].target is None

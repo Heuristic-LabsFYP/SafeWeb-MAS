@@ -62,6 +62,17 @@ class Condition(FrozenModel):
     value: JsonValue = None
 
 
+class ElementTarget(FrozenModel):
+    """What a page element is called: its role and label in the accessibility tree.
+
+    Element ids (``bid``) are numbered per page load, so the same button has another id on the
+    next project's page. A stored skill therefore also keeps the name of each element it acts on,
+    and is pointed at the element of that name when it is called."""
+
+    role: str
+    name: str
+
+
 class PrimitiveCall(FrozenModel):
     """One invocation of an approved primitive. Literal and referenced arguments are separate."""
 
@@ -69,6 +80,10 @@ class PrimitiveCall(FrozenModel):
     args: dict[str, JsonValue] = Field(default_factory=dict)
     refs: dict[str, Ref] = Field(default_factory=dict)
     when: Condition | None = None
+    target: ElementTarget | None = Field(
+        default=None,
+        description="In a stored skill: the element ``bid`` stood for when the skill was learned.",
+    )
 
     @model_validator(mode="after")
     def _disjoint_args(self) -> Self:
