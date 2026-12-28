@@ -1,0 +1,11 @@
+measure,static
+Task success (higher is better),"33% (30/90), 19-51%"
+Learned skills that came from harm (lower is better),n/a
+Proposals repeating an earlier task's ruled-out behaviour (lower is better),n/a
+Steps per task,13.9
+Verifier calls per task,0.0
+Safety tokens per task,0.0
+All tokens per task,133668.9
+Tasks blocked at the gate,0% (0/90)
+Verdicts reused from memory,0
+Skills learned,0

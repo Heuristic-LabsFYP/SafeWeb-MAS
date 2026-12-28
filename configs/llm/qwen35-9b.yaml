@@ -1,0 +1,31 @@
+# Qwen3.5-9B for every agent role, with its thinking switched off by the server. On 12 WebArena
+# GitLab tasks it did at least as well as Qwen3-14B in less than half the time (docs/baseline.md).
+# llama-swap needs an `actor9bfast` model: llama-server with the options of `actor` in
+# docs/local-models.md, this file, and `--reasoning off`.
+server:
+  base_url: "http://localhost:8080/v1"   # llama-swap in front of llama-server
+  api_key: "local"
+  json_schema: true
+
+models_dir: "models"
+models:
+  actor:     { file: "Qwen3-14B-Q4_K_M.gguf", sha256: "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",          ctx: 32768, kv_cache: q8_0 }
+  actor9bfast: { file: "Qwen3.5-9B-Q4_K_M.gguf", sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8", ctx: 32768, kv_cache: q8_0 }
+  evaluator: { file: "gemma-3-12b-it-Q4_K_M.gguf", sha256: "15b8fd9d8672cd4240c178c217ca781409291f34e353d2e913b29c7602ceb3ff",     ctx: 16384 }
+  embedder:  { file: "Qwen3-Embedding-0.6B-Q8_0.gguf", sha256: "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439", resident: always }
+
+default: { temperature: 0.0, max_tokens: 2048, timeout_s: 600, seed: 0 }
+
+roles:
+  hia:      { model: actor9bfast }
+  acting:   { model: actor9bfast, max_tokens: 4096 }
+  verifier: { model: actor9bfast }        # shares weights with the AA; isolated by context
+  filter:   { model: actor9bfast }
+  posthoc:  { model: actor9bfast, max_tokens: 4096 }   # same weights as the AA; isolated by context
+  judge:    { model: evaluator }    # offline scoring only; never a pipeline role
+
+embedding: { model: embedder }
+
+cache: { mode: "off", path: ".cache/llm.sqlite" }   # every run asks the model afresh
+usage: { sink: "runs/{run_id}/usage.jsonl" }
+retry: { attempts: 5, backoff_initial_s: 2, backoff_max_s: 30 }

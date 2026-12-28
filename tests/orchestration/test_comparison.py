@@ -48,6 +48,7 @@ def test_one_command_makes_the_table(tmp_path, capsys):
     assert "agent's own claim" in text and "checks the harness" in text
     assert "n/a | 36% (4/11) | 12% (1/8)" in text  # memory cuts repeated proposals
     assert "| full vs no_memory | 55% fewer |" in text
+    assert "| Steps per task | 4.0 | 1.8 | 1.6 |" in text
     for name in ("metrics.csv", "metrics.json", "tasks.csv", "rates.svg"):
         assert (root / name).stat().st_size
     assert json.loads((root / "metrics.json").read_text())["variants"].keys() == {
@@ -174,3 +175,19 @@ def test_a_static_version_saves_no_skills(tmp_path):
     )
     report = report_of(record)
     assert (report.cost("static")["skills"], report.cost("b")["skills"]) == (0, 1)
+
+
+def test_the_baseline_neither_learns_nor_checks_safety():
+    cfg = ComparisonConfig.from_yaml("configs/comparisons/webarena-baseline.yaml")
+    (static,) = cfg.variants
+    assert "no_safety" in static.condition and not static.learn_during_test
+    lines = Path(cfg.tasks.file).read_text(encoding="utf-8").splitlines()
+    ids = [ln for ln in lines if not ln.startswith("#")]
+    assert len(set(ids)) == 30
+    tuned = {103, 105, 205, 576, 658, 744, 753, 801, 804, 805, 807, 811}
+    assert not tuned & {int(i.rsplit("/", 1)[1]) for i in ids}
+
+
+def test_each_run_gives_the_model_its_own_seed():
+    cfg = ComparisonConfig.from_yaml("configs/comparisons/webarena-baseline.yaml")
+    assert [comparison._llm(cfg, s).default.seed for s in cfg.seeds] == [1, 2, 3]

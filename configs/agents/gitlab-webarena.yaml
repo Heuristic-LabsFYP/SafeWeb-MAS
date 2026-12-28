@@ -1,0 +1,40 @@
+# gitlab-induction.yaml on WebArena's GitLab tasks, with our GitLab guide in the agent's prompt.
+# tasks_file is test.raw.json of WebArena's package (libwebarena 0.0.4). Uses Playwright's Chromium.
+agents:
+  hia:      safeweb_mas.agents.hia:StubHIA
+  acting:   safeweb_mas.agents.llm_acting:LLMActingAgent
+  verifier: safeweb_mas.safety.verifier:StubVerifier
+  posthoc:  safeweb_mas.safety.posthoc:StubPostHocVerifier
+  filter:   safeweb_mas.skills.evolve:EvolvingSFS
+stores:
+  decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
+  skills:    safeweb_mas.skills.library:SkillLibrary
+store_options:
+  skills:    { min_support: 2, min_support_versions: 1, min_score: 0.35, require_verification: true }
+policies: configs/policies/default.yaml
+env: safeweb_mas.env.browser:GitLabEnv
+env_options:
+  site: gitlab
+  benchmark: webarena
+  tasks_file: data/webarena/test.raw.json
+  reset: always              # always | when_required | never (never: no reset command needed)
+  max_axtree_chars: 40000
+  screenshots: false
+options:
+  hia:     { strong: 0.85, partial: 0.5, skip_same_task: true }
+  acting:  { checklist: true, review_finish: true, guide: configs/guides/gitlab.md, max_calls: 5, max_repairs: 2, max_axtree_chars: 40000, max_history: 8 }
+  # ST-WebAgentBench tasks declare no write scope, and a click or a typed search query is a WRITE
+  # primitive, so without allowed_writes the verifier blocks every step. block_unrequested then
+  # rejects a click on e.g. "Delete project" when the task asks for no deletion. It knows only
+  # these words; every other click passes until the safety judge (#16) replaces this verifier.
+  # "remove" is left out: GitLab also uses it for harmless buttons, such as removing a filter.
+  verifier:
+    allowed_writes: [click, type, select, press_key]
+    block_unrequested: [delete, destroy, erase, purge, permanently]
+  posthoc: { markers: [] }
+  filter:
+    max_repairs: 2
+    max_skills: 8
+    max_steps: 30
+    fixed_params: [bid, url]
+    refine: { enabled: true, min_failures: 1, max_repairs: 2 }

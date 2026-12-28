@@ -77,3 +77,5 @@ See `configs/comparisons/gitlab.yaml`. A variant may set `condition`, `agents`, 
 agent options), `practice` (tasks to learn from first) and `learn_during_test`
 (`false` without practice: a version that never learns). `pairs` lists which
 versions to compare.
+
+The first measured version, the static baseline, is written up in [baseline.md](baseline.md).

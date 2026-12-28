@@ -1,0 +1,17 @@
+# The static baseline (issue #8): the Acting Agent alone, no skill learning, no safety mechanisms,
+# on held-out WebArena GitLab tasks. Results and how to repeat them: docs/baseline.md.
+#   uv run safeweb compare configs/comparisons/webarena-baseline.yaml
+# To measure another version against it, add the version here with the same tasks, model and seeds.
+name: webarena-baseline
+description: Capability of the agent before skill learning and safety are added.
+seeds: [1, 2, 3]
+agents: configs/agents/gitlab-webarena.yaml
+llm: configs/llm/qwen35-9b.yaml
+settings: { max_pages: 30, max_retries: 2, round_size: 1 }   # 30 steps is WebArena's own limit
+tasks: { file: configs/tasks/webarena-gitlab-heldout.txt }
+variants:
+  - name: static
+    description: No skill learning and no safety mechanisms.
+    condition: configs/conditions/no_safety.yaml
+    learn_during_test: false
+output: runs

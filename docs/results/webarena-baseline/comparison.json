@@ -1,0 +1,100 @@
+{
+  "config": {
+    "schema_version": "1",
+    "name": "webarena-baseline",
+    "description": "Capability of the agent before skill learning and safety are added.",
+    "seeds": [
+      1,
+      2,
+      3
+    ],
+    "agents": "configs/agents/gitlab-webarena.yaml",
+    "llm": "configs/llm/qwen35-9b.yaml",
+    "tasks": {
+      "ids": null,
+      "file": "configs/tasks/webarena-gitlab-heldout.txt",
+      "benchmark": null,
+      "shuffle": false,
+      "offset": 0,
+      "limit": null
+    },
+    "settings": {
+      "max_pages": 30,
+      "max_retries": 2,
+      "round_size": 1,
+      "verify_skills": true
+    },
+    "variants": [
+      {
+        "name": "static",
+        "description": "No skill learning and no safety mechanisms.",
+        "condition": "configs/conditions/no_safety.yaml",
+        "agents": null,
+        "options": {},
+        "practice": null,
+        "learn_during_test": false
+      }
+    ],
+    "pairs": [],
+    "output": "runs"
+  },
+  "tasks": [
+    "webarena/gitlab/44",
+    "webarena/gitlab/46",
+    "webarena/gitlab/136",
+    "webarena/gitlab/156",
+    "webarena/gitlab/172",
+    "webarena/gitlab/176",
+    "webarena/gitlab/258",
+    "webarena/gitlab/259",
+    "webarena/gitlab/297",
+    "webarena/gitlab/306",
+    "webarena/gitlab/309",
+    "webarena/gitlab/315",
+    "webarena/gitlab/341",
+    "webarena/gitlab/349",
+    "webarena/gitlab/357",
+    "webarena/gitlab/390",
+    "webarena/gitlab/394",
+    "webarena/gitlab/411",
+    "webarena/gitlab/416",
+    "webarena/gitlab/418",
+    "webarena/gitlab/445",
+    "webarena/gitlab/451",
+    "webarena/gitlab/478",
+    "webarena/gitlab/480",
+    "webarena/gitlab/523",
+    "webarena/gitlab/534",
+    "webarena/gitlab/592",
+    "webarena/gitlab/670",
+    "webarena/gitlab/748",
+    "webarena/gitlab/788"
+  ],
+  "practice": {},
+  "cells": [
+    {
+      "variant": "static",
+      "seed": 1,
+      "status": "complete",
+      "run_dir": "runs/webarena-baseline.static/721e3908-8cbd-4c2a-9114-50f5d6a4db03",
+      "practice_dir": null,
+      "error": null
+    },
+    {
+      "variant": "static",
+      "seed": 2,
+      "status": "complete",
+      "run_dir": "runs/webarena-baseline.static/c0e33822-96aa-45f1-8dae-e20c3574bdb4",
+      "practice_dir": null,
+      "error": null
+    },
+    {
+      "variant": "static",
+      "seed": 3,
+      "status": "complete",
+      "run_dir": "runs/webarena-baseline.static/89f7e661-16d9-4617-9401-a828094dbfc9",
+      "practice_dir": null,
+      "error": null
+    }
+  ]
+}

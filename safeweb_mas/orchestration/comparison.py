@@ -186,6 +186,15 @@ def _frozen(agents: AgentsConfig) -> AgentsConfig:
     )
 
 
+def _llm(cfg: ComparisonConfig, seed: int) -> LLMConfig | Literal["fake"]:
+    """The model configuration with this run's seed. The seed in the file would win otherwise, and
+    every repeat would be the same run."""
+    if cfg.llm == "fake":
+        return "fake"
+    llm = LLMConfig.from_yaml(_path(cfg.llm))
+    return llm.model_copy(update={"default": llm.default.model_copy(update={"seed": seed})})
+
+
 def _experiment(
     cfg: ComparisonConfig, variant: Variant, seed: int, ids: list[str], agents: AgentsConfig
 ) -> ExperimentConfig:
@@ -195,7 +204,7 @@ def _experiment(
         seed=seed,
         agents=agents,
         condition=variant.condition,
-        llm=cfg.llm,
+        llm=_llm(cfg, seed),
         tasks=TaskSelection(ids=ids),
         settings=cfg.settings,
         output=cfg.output,
@@ -213,8 +222,6 @@ def _select(cfg: ComparisonConfig, variant: Variant, tasks: TaskSelection) -> li
 
 def plan(cfg: ComparisonConfig) -> ComparisonRecord:
     """Fix the tasks and check every variant, so a mistake shows before hours of running."""
-    if cfg.llm != "fake":
-        LLMConfig.from_yaml(_path(cfg.llm))
     tasks = _select(cfg, cfg.variants[0], cfg.tasks)
     practice: dict[str, list[str]] = {}
     for v in cfg.variants:
