@@ -4,6 +4,7 @@
 |-------------------------------------------------------------|--------------------------------|
 | revoke a precedent                                          | no block, no context, no veto  |
 | revoke a precedent, then the same behaviour is ruled again  | blocks again (time-scoped)     |
+| the same, all with one timestamp (coarse clock)             | save order decides             |
 | revoke one record of a precedent                            | one occurrence fewer           |
 | revoke the only record                                      | precedent gone                 |
 | revoked and revocation records                              | not in search or select        |
@@ -43,6 +44,14 @@ STORES = {
 }
 
 
+def scratch_copy(store):
+    """A scratch store with the same records, to build a record without storing it."""
+    copy = InMemoryDecisionStore()
+    for r in store.all():
+        copy.add(r)
+    return copy
+
+
 @pytest.fixture(params=sorted(STORES))
 def store(request, tmp_path):
     s = STORES[request.param](tmp_path)
@@ -80,6 +89,28 @@ def test_a_ruling_after_the_revocation_counts_again(store):
     assert after.status is PrecedentStatus.ACTIVE
     assert after.record_ids == (fresh.record_id,)  # only the new evidence
     assert checks(store)[0] is Band.BLOCK
+
+
+def test_save_order_decides_when_the_clock_does_not(store):
+    """Windows clocks tick every few milliseconds, so a revocation and its neighbours can share a
+    timestamp. Earlier records are cancelled and later ones count, however often it happens."""
+    (old,) = store.all()
+    (p,) = store.precedents()
+    tied = {"created_at": old.created_at}
+
+    def revoke_now():
+        rev = revoke(scratch_copy(store), p.precedent_id, reason="wrong")
+        store.add(rev.model_copy(update=tied))
+
+    for _ in range(2):
+        revoke_now()
+        (after,) = store.precedents()
+        assert after.status is PrecedentStatus.REVOKED
+        fresh = old.model_copy(update={"record_id": new_id()})
+        store.add(fresh)
+        (after,) = store.precedents()
+        assert after.status is PrecedentStatus.ACTIVE
+        assert after.record_ids == (fresh.record_id,)
 
 
 def test_revocation_cancels_only_records_up_to_it():
