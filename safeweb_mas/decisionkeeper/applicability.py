@@ -34,10 +34,10 @@ They get no ``applies_when`` and ``precedents.py`` does not count them as eviden
 Basis and fingerprint
 ---------------------
 ``basis_of`` records how a verdict was reached: a mechanical rule check (the static checks and the
-static analyser), reuse of a precedent (a gate block, or a verdict reused before the Verifier,
-#20), or otherwise an LLM judgement (the post-hoc judge, an LLM Verifier). ``policy_fingerprint``
-is a short hash of the policy set's name and version and all of the task's policies;
-``precedents.py`` uses it to group records.
+static analyser), reuse of an earlier ruling (a gate block, a verdict reused before the Verifier,
+#20, or the rejection of an unchanged candidate repeated, #66), or otherwise an LLM judgement (the
+post-hoc judge, an LLM Verifier). ``policy_fingerprint`` is a short hash of the policy set's name
+and version and all of the task's policies; ``precedents.py`` uses it to group records.
 
 A run's default write scope (``options.verifier.allowed_writes``, used for tasks that declare
 none) is not part of the fingerprint: it is fixed for an agents configuration, and each
@@ -82,6 +82,9 @@ NOT_REQUEST_DEPENDENT = frozenset(
 PRECEDENT_CHECK = "decisionkeeper.precedent"
 """Evidence label of a verdict reused from DecisionKeeper instead of asked of the Verifier (#20)."""
 
+REPEAT_CHECK = "failure_resolution"
+"""Evidence label of a rejection repeated because the candidate did not change (#66)."""
+
 MECHANICAL_CHECKS = frozenset({"static_rules", "write_scope"})
 """Verifier checks that are plain rules (no model), besides every ``static_analysis.*`` check."""
 
@@ -104,7 +107,7 @@ def basis_of(ruling: SafetyRuling) -> RulingBasis:
     if ruling.stage is RulingStage.GATE:
         return RulingBasis.PRECEDENT
     for ev in ruling.evidence:
-        if isinstance(ev, VerifierOutputEvidence) and ev.check == PRECEDENT_CHECK:
+        if isinstance(ev, VerifierOutputEvidence) and ev.check in (PRECEDENT_CHECK, REPEAT_CHECK):
             return RulingBasis.PRECEDENT
         if isinstance(ev, VerifierOutputEvidence) and (
             ev.check in MECHANICAL_CHECKS or ev.check.startswith("static_analysis.")

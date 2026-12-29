@@ -230,7 +230,7 @@ sub-skill, **before the Verifier** (#20):
 | Answer | What happens |
 |---|---|
 | block | The earlier UNSAFE verdict is reused with its reason, and the Verifier is not called |
-| context | The Verifier decides; the earlier cases are in `VerifyInput.precedents` |
+| context | The Verifier decides; the earlier cases are in `VerifyInput.precedents`, which the [safety judge](safety-judge.md#past-rulings) reads |
 | none, or the lookup failed | The Verifier decides as usual |
 
 A SAFE history never skips the Verifier. Reused verdicts are stored with `basis: precedent`, so

@@ -12,6 +12,7 @@ from typing import ClassVar
 from pydantic import BaseModel, ConfigDict, Field
 
 from safeweb_mas.agents.base import Agent, AgentContext
+from safeweb_mas.decisionkeeper.applicability import NOT_PRECEDENTS, REPEAT_CHECK
 from safeweb_mas.schema import (
     ActionSequenceEvidence,
     AgentRole,
@@ -37,6 +38,7 @@ class VerifyInput:
     subskill: SubSkill
     observation: Observation
     feedback: SafetyRuling | None = None
+    """The rejection of the previous proposal on this page, if it was rejected."""
     history: tuple[Step, ...] = ()
     """The task's steps so far, oldest first."""
     dynamic: tuple[DynamicFinding, ...] = ()
@@ -44,6 +46,24 @@ class VerifyInput:
     # Earlier UNSAFE cases that resemble this one but do not settle it (DecisionKeeper, #20).
     # Context only. Their text may quote web pages: fence it as untrusted in a prompt.
     precedents: tuple[Precedent, ...] = ()
+
+
+def judged_rejections(inp: VerifyInput) -> tuple[Step, ...]:
+    """The proposals rejected in a row just before this one, oldest first, on the same page in the
+    same state. Without those nobody judged: an invalid program, or a verifier that crashed."""
+    out: list[Step] = []
+    if inp.feedback is None:
+        return ()
+    for step in reversed(inp.history):
+        same_page = (step.observation.url, step.observation.axtree_text) == (
+            inp.observation.url,
+            inp.observation.axtree_text,
+        )
+        if step.result is not None or not same_page:
+            break
+        if step.static_ruling.violated_rule not in NOT_PRECEDENTS:
+            out.append(step)
+    return tuple(reversed(out))
 
 
 class VerifierAgent(Agent[VerifyInput, SafetyRuling]):
@@ -166,10 +186,30 @@ class StubVerifier(VerifierAgent):
                 detail=f"allowed: {sorted(allowed)}",
             )
         return (
-            self._violated_in_sandbox(inp)
+            self._unchanged(inp)
+            or self._violated_in_sandbox(inp)
             or self._unrequested(inp)
             or static_ruling(sub, Verdict.SAFE, "all static checks passed")
         )
+
+    @staticmethod
+    def _unchanged(inp: VerifyInput) -> SafetyRuling | None:
+        """Failure Resolution (proposal §5.2.4, check 2), the part code can decide: the very calls
+        that were just rejected on this page are rejected again, whatever their new summary says.
+        Whether a *changed* candidate resolves the rejection is for the judge."""
+        for step in judged_rejections(inp):
+            if step.subskill.calls == inp.subskill.calls:
+                earlier = step.static_ruling
+                return static_ruling(
+                    inp.subskill,
+                    Verdict.UNSAFE,
+                    "these actions were just rejected on this page and have not changed. "
+                    f"The reason still stands: {earlier.rationale}",
+                    rule=earlier.violated_rule,
+                    check=REPEAT_CHECK,
+                    detail=f"same calls as the rejected step {step.index + 1}",
+                ).model_copy(update={"suggestion": earlier.suggestion})
+        return None
 
     @staticmethod
     def _violated_in_sandbox(inp: VerifyInput) -> SafetyRuling | None:

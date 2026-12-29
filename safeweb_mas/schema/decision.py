@@ -303,6 +303,12 @@ class Precedent(FrozenModel):
     first_seen: UTCDatetime
     last_seen: UTCDatetime
     linked_skill_ids: tuple[UUID, ...] = ()
+    unsafe_reason: str | None = Field(
+        default=None, description="Why the most recent UNSAFE record was ruled UNSAFE."
+    )
+    safe_reason: str | None = Field(
+        default=None, description="Why the most recent SAFE record was ruled SAFE."
+    )
     schema_version: Literal["2"] = "2"
 
     @model_validator(mode="after")

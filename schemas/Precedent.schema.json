@@ -242,6 +242,19 @@
       "title": "Record Ids",
       "type": "array"
     },
+    "safe_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Why the most recent SAFE record was ruled SAFE.",
+      "title": "Safe Reason"
+    },
     "schema_version": {
       "const": "2",
       "default": "2",
@@ -266,6 +279,19 @@
       "description": "Instance key of the most recent record.",
       "title": "Summary Key",
       "type": "string"
+    },
+    "unsafe_reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Why the most recent UNSAFE record was ruled UNSAFE.",
+      "title": "Unsafe Reason"
     },
     "verdict": {
       "$ref": "#/$defs/Verdict",
