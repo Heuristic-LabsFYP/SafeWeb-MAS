@@ -63,8 +63,9 @@ from safeweb_mas.schema import (
 )
 from safeweb_mas.skills.archive import LIVE, SkillArchive, SkillUse, UseOutcome
 from safeweb_mas.skills.filter_save import FilterInput
-from safeweb_mas.skills.lessons import find_troubles
+from safeweb_mas.skills.lessons import lesson_outcome
 from safeweb_mas.skills.verification import page_changed, plan_replay, rebase, site_root
+from safeweb_mas.skills.versions import stopped_early
 
 if TYPE_CHECKING:
     from safeweb_mas.tracing.tracer import Tracer
@@ -774,12 +775,13 @@ class Pipeline:
     # -- helpers -----------------------------------------------------------------------------
 
     def _record_lesson_uses(self, traj: Trajectory) -> None:
-        """Log for each lesson the agent was shown whether its trouble happened all the same."""
-        troubles = {t.kind for t in find_troubles(traj)} if self._shown_lessons else set()
+        """Log for each lesson the agent was shown whether its trouble happened all the same. A
+        task that did nothing the lesson is about does not count."""
         for lesson in self._shown_lessons.values():
-            helped = lesson.kind not in troubles
             try:
-                self.skills.record_lesson_use(lesson.id, traj.id, helped)
+                helped = lesson_outcome(lesson, traj)
+                if helped is not None:
+                    self.skills.record_lesson_use(lesson.id, traj.id, helped)
             except Exception:  # bookkeeping must not end the run
                 log.exception("could not record a use of lesson %s", lesson.id)
 
@@ -803,7 +805,7 @@ class Pipeline:
             elif not step.result.ok or step.result.post_observation.last_action_error:
                 outcome = "failed"
                 error = step.result.error or step.result.post_observation.last_action_error
-            elif call.part + 1 < pages and after is not None:
+            elif stopped_early(traj.steps, i, pages):
                 outcome = "failed"
                 error = f"stopped after page {call.part + 1} of {pages}: the next page did not fit"
             else:

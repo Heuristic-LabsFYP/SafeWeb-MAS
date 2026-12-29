@@ -176,6 +176,7 @@ def _skill(s: dict[str, Any]) -> dict[str, Any]:
         "status": s.get("status"),
         "calls": program.get("calls") or [],
         "pages": max(1, len(program.get("parts") or [])),
+        "needs": [f'{t["role"]} "{t["name"]}"' for t in program.get("needs") or []],
     }
 
 

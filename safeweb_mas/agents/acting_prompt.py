@@ -352,7 +352,10 @@ def skill_menu(context: SafetyContext, url: str, tree: str | None = None) -> dic
 
 def _skill_step(call: PrimitiveCall) -> str:
     """One call of a stored skill in words: ``type project_name into 'Project name'``."""
-    where = f"'{shorten(call.target.name, 60)}'" if call.target else "an element"
+    where = "an element"
+    if call.target is not None:
+        entry = f"the {call.target.role} named after {call.target.input}"
+        where = entry if call.target.input else f"'{shorten(call.target.name, 60)}'"
     refs = [r.name for r in call.refs.values() if isinstance(r, InputRef)]
     if call.primitive == "click":
         state = call.target.checked if call.target else None

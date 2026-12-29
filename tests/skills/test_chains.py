@@ -18,6 +18,7 @@ from safeweb_mas.llm.testing import FakeLLMClient
 from safeweb_mas.orchestration.blackboard import BlackboardView
 from safeweb_mas.schema import (
     AgentRole,
+    ExecutionResult,
     Skill,
     SkillStatus,
     SubSkill,
@@ -26,7 +27,13 @@ from safeweb_mas.skills.archive import ReadOnlySkills
 from safeweb_mas.skills.chains import ChainOptions, describe, learn_chains, names_data
 from safeweb_mas.skills.induction import clean_trajectory
 from safeweb_mas.skills.library import SkillLibrary
-from safeweb_mas.skills.program import fits_page, parts_of
+from safeweb_mas.skills.program import (
+    fits_page,
+    instantiate,
+    leaves_form_open,
+    parts_of,
+    retarget,
+)
 from safeweb_mas.skills.verification import plan_replay
 
 HOME = f"{SITE}/dashboard"
@@ -176,6 +183,60 @@ def test_a_suggestion_picked_after_typing_is_data(label, learned):
     assert (label in str(chain.program.calls)) is learned
 
 
+def invite(name="yjlou", *after):
+    """Open the members page, type a name, pick the suggestion and send the invitation."""
+    url, field = f"{SITE}/members", "[6] textbox 'Username'\n[9] button 'Invite'"
+    listed = f"{field}\n[7] menuitem '{name} L {name}'"
+    return (
+        step(0, HOME, "[4] link 'Members'", [call("click", bid="4")], url),
+        step(1, url, field, [call("type", bid="6", text=name)]),
+        step(2, url, listed, [call("click", bid="7")]),
+        step(3, url, field, [call("click", bid="9")]),
+        *after,
+    )
+
+
+def test_an_entry_picked_after_typing_is_named_after_the_input():
+    (found,) = chains(trajectory(*invite()))
+    program = found.program
+    pick = program.calls[2].target
+    assert (pick.role, pick.name, pick.input) == ("menuitem", "", "username")
+    assert "yjlou" not in program.model_dump_json()
+    assert not leaves_form_open(program)
+    # Another task types another name, and picks the entry of that name.
+    calls = instantiate(program, {"username": "ann"})
+    page_part = parts_of(program)[2]
+    here = "[31] menuitem 'yjlou L yjlou'\n[32] menuitem 'Ann Lee'"
+    (picked,), problems = retarget(page_part, [calls[2]], here, {"username": "ann"})
+    assert picked.args["bid"] == "32" and not problems
+    two = f"{here}\n[33] menuitem 'Ann Smith'"
+    assert "2 elements" in retarget(page_part, [calls[2]], two, {"username": "ann"})[1][0]
+
+
+def test_a_list_opened_at_the_very_end_is_left_out():
+    field = "[6] textbox 'Username'\n[9] button 'Invite'\n[8] button 'Guest'"
+    last = step(4, f"{SITE}/members", field, [call("click", bid="8")])
+
+    def ends_with(tree):
+        after = f.observation(url=f"{SITE}/members", axtree_text=tree)
+        shown = last.model_copy(update={"result": ExecutionResult(ok=True, post_observation=after)})
+        (found,) = chains(trajectory(*invite("yjlou", shown)))
+        return found.program.calls[-1].target.name
+
+    assert ends_with(f"{field}\n[10] menuitem 'Reporter'") == "Invite"
+    assert ends_with(field) == "Guest"
+    assert ends_with("[1] textbox 'Name'") == "Guest"  # another page, not a list
+
+
+def test_a_chain_that_leaves_a_form_open_says_so():
+    (found,) = chains(trajectory(*invite()[:2]))
+    client = FakeLLMClient([{"summary": "Invites a user."}], default=None)
+    named = asyncio.run(describe(found, INTENT, client.for_role(AgentRole.FILTER), 0))
+    assert named.summary == "Invites a user. It does not submit the form."
+    sent = str(client.wire.requests[0])
+    assert INTENT not in sent  # the goal of the task is more than the steps reach
+
+
 def test_long_ways_are_cut_to_the_limit():
     found = chains(trajectory(), max_pages=2)
     assert [c.program.parts for c in found] == [(1, 3)]
@@ -281,8 +342,8 @@ def test_otherwise_the_model_decides_again(why):
 # -- choosing skills on every page --------------------------------------------------------------
 
 
-def chosen(library, here, *history, before=(), own="another", **config):
-    ctx = AgentContext(
+def hia_context(library, **config):
+    return AgentContext(
         run_id=f.RUN_ID,
         role=AgentRole.HIA,
         llm=None,
@@ -294,6 +355,10 @@ def chosen(library, here, *history, before=(), own="another", **config):
         registry=WEB_PRIMITIVES,
         config=config,
     )
+
+
+def chosen(library, here, *history, before=(), own="another", **config):
+    ctx = hia_context(library, **config)
     context = f.context(prior_safe_skills=before)
     context = context.model_copy(
         update={"task": context.task.model_copy(update={"id": own, "intent": "Create a project"})}
@@ -314,6 +379,23 @@ def test_the_skills_on_offer_follow_the_page():
     # Begun and not finished, so it stays.
     going = called(skill, 0, home, start)
     assert chosen(library, start, going, before=(skill,), **on) == [skill]
+
+
+def test_a_skill_passed_over_often_is_left_out_for_the_rest_of_the_task():
+    library = SkillLibrary()
+    skill = stored(summary_key="Create a project from the dashboard")
+    library.add(skill)
+    ctx = hia_context(library, skills_every_step=True, pass_over_after=2)
+    agent, home = StubHIA(ctx), page(HOME, HOME_TREE)
+    context = f.context(task=f.task(intent="Create a project"))
+
+    def offered(*history):
+        return asyncio.run(agent.refresh_skills(context, home, history)).prior_safe_skills
+
+    assert [len(offered()) for _ in range(3)] == [1, 1, 0]
+    assert len(offered(called(skill, 2, home, home))) == 1  # it was used after all
+    asyncio.run(agent.assemble_context(context.task, f.gate()))  # the next task starts afresh
+    assert len(offered()) == 1 and library.get(skill.id).status is SkillStatus.ACTIVE
 
 
 def test_a_skill_of_the_same_task_is_not_offered():

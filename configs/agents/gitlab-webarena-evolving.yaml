@@ -22,7 +22,7 @@ env_options:
   max_axtree_chars: 40000
   screenshots: false
 options:
-  hia:     { strong: 0.85, partial: 0.5, skip_same_task: true, skills_every_step: true, lessons: true }
+  hia:     { strong: 0.85, partial: 0.5, skip_same_task: true, skills_every_step: true, pass_over_after: 8, lessons: true }
   acting:  { checklist: true, review_finish: true, guide: configs/guides/gitlab.md, max_calls: 5, max_repairs: 2, max_axtree_chars: 40000, max_history: 8 }
   # Verifier settings are those of gitlab-induction.yaml (the safety judge).
   verifier:
@@ -35,8 +35,9 @@ options:
     max_skills: 8
     min_calls: 2
     drop_retries: true
+    pages_by_name: true
     max_steps: 30
     fixed_params: [bid, url]
     refine: { enabled: true, min_failures: 1, max_repairs: 2 }
-    chains: { enabled: true, max_pages: 5, max_per_task: 2 }
+    chains: { enabled: true, max_pages: 8, max_per_task: 2 }
     lessons: { enabled: true, max_per_task: 2 }

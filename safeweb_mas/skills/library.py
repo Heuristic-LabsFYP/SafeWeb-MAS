@@ -82,11 +82,13 @@ TRANSITIONS: dict[SkillStatus, frozenset[SkillStatus]] = {
 def fingerprint(skill: Skill) -> str | None:
     """What makes two skills the same: domain, page pattern, inputs and calls. Not the wording.
 
-    An element is compared by its name where the skill has one. Its id differs between pages, so
-    the same step learned in two projects would otherwise count as two skills."""
+    What a page must also have to start on (``needs``) is left out: the same steps learned again
+    support the version that knows where they work. An element is compared by its name where the
+    skill has one. Its id differs between pages, so the same step learned in two projects would
+    otherwise count as two skills."""
     if skill.program is None:
         return None
-    body = skill.program.model_dump(mode="json", exclude={"id", "summary"})
+    body = skill.program.model_dump(mode="json", exclude={"id", "summary", "needs"})
     # What the inputs are called and how they are described is wording too.
     names: dict[str, str] = {}
     for call in body["calls"]:
@@ -103,6 +105,10 @@ def fingerprint(skill: Skill) -> str | None:
             call["args"].pop("bid", None)
             call["target"]["name"] = " ".join(call["target"]["name"].lower().split())
     return json.dumps(body, sort_keys=True)
+
+
+def _needs_differ(a: Skill, b: Skill) -> bool:
+    return a.program is not None and b.program is not None and a.program.needs != b.program.needs
 
 
 def cosine(a: Sequence[float], b: Sequence[float]) -> float:
@@ -422,6 +428,8 @@ class SkillLibrary:
         if key is None:
             return None
         for s in self._skills.values():
+            if skill.parent_id == s.id and _needs_differ(skill, s):
+                continue  # a new version that knows better where to start
             if s.status in LIVE and s.domain is skill.domain and fingerprint(s) == key:
                 return s
         return None

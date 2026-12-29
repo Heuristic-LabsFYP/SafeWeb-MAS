@@ -115,11 +115,22 @@ many of the calls each page takes.
   every page before it runs, on the page as it then is. If the next page does not fit, the chain
   stops and the model decides.
 - It is replayed page by page before it can become ACTIVE. Its use is logged once; a chain that
-  stopped half way counts as failed. Chains are not refined.
+  stopped half way counts as failed. [skill-evolution.md](skill-evolution.md) says how such a chain
+  gets a new version.
+- A chain should reach a result. An entry picked from a list after typing a name ("Ann Lee") is kept
+  as "the entry named after that input" (`ElementTarget.input`), so the chain can go on to the button
+  that submits the form. If no entry, or more than one, has the name, the chain stops there. A click at
+  the very end of a task that only opened a list is left out.
+- A skill that types into a field and does not submit the form says so in its summary. The model that
+  names a chain sees its steps and not the task, whose goal may be more than the steps reach.
 
-`options: filter: chains: { enabled: true, max_pages: 5, max_per_task: 2 }`. Every chain costs one
+`options: filter: chains: { enabled: true, max_pages: 8, max_per_task: 2 }`. Every chain costs one
 replay. With `options: hia: skills_every_step: true` the skills on offer are chosen again on every
-page, by the task and by where the agent is, among those that can run there.
+page, by the task and by where the agent is, among those that can run there. `pass_over_after: 8`
+leaves a skill out for the rest of the task once the agent has left it alone at that many steps. The
+library keeps it: a skill for issues is of no use in twenty tasks about something else, and still
+right for the next one about issues. In a run of 32 tasks every skill that was used was called within
+five steps of being offered.
 
 ## Usefulness
 
@@ -130,7 +141,10 @@ page, by the task and by where the agent is, among those that can run there.
 - `retire_after` (0, never) and `retire_below` (0.34): an ACTIVE skill used that often with a lower
   usefulness is REJECTED, and the same program is not taken in again.
 
-Two skills that differ only in the names or descriptions of their inputs count as one.
+Two skills that differ only in the names or descriptions of their inputs count as one. With
+`options: filter: pages_by_name: true`, a skill is told by the names of its elements and not by the
+address it was learned at, so the same form learned in two projects is one skill too, and is offered
+in a third. A skill that names no element at all is then not kept.
 
 ## Lessons from what went wrong
 
@@ -140,7 +154,8 @@ place. Without something that worked there is no lesson: a 9B model then made ad
 it recommended what had just failed. The model words the lesson. Code then checks that the lesson is
 short, holds no data of the task and names only controls that were on the recorded pages. Steps the
 Verifier rejected are left out: a lesson must not teach a way around it. A lesson is retired if its
-trouble keeps happening in tasks that were shown it.
+trouble keeps happening in tasks that were shown it. Only tasks that did what the lesson is about
+count (`lesson_outcome`): one that never searched neither supports nor refutes a lesson on searching.
 
 `options: filter: lessons: { enabled: true }` learns them and `options: hia: lessons: true` shows
 them. Learning from failures alone can harm later tasks (arXiv 2610.22984), so use them together

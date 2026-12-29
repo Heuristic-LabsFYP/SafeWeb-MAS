@@ -1033,7 +1033,9 @@ class LLMActingAgent(ActingAgent):
         except ValueError as exc:
             raise InvalidProposal([f"skill {name}: {exc}"]) from exc
         # The skill names its elements; their ids are those of the page it was learned on.
-        calls, problems = retarget(parts_of(program)[part], bound, inp.observation.axtree_text)
+        calls, problems = retarget(
+            parts_of(program)[part], bound, inp.observation.axtree_text, args
+        )
         if problems:
             raise InvalidProposal([f"skill {name} does not fit this page: {p}" for p in problems])
         return [PlannedCall(primitive=c.primitive, args=dict(c.args)) for c in calls]

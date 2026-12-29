@@ -261,7 +261,7 @@ function drawSkills(){const R=$("skills"),top=R.scrollTop;R.innerHTML="";drawTas
   for(const u of s.uses){const x=el("div","ent "+(u.outcome==="ok"?"good":"bad"),`Used in ${u.task_id}: ${u.outcome==="ok"?"worked":u.outcome}`);if(u.text)x.appendChild(el("div","facts",u.text));r.appendChild(x)}
   const more=(key,title,rows)=>{if(!rows.length)return;const d=el("details"),id=s.id+key;d.open=opened.has(id);d.ontoggle=()=>d.open?opened.add(id):opened.delete(id);
    d.appendChild(el("summary",null,title));for(const t of rows)d.appendChild(el("div","facts",t));r.appendChild(d)};
-  more("c",`Steps (${s.calls.length})`,s.calls.map(c=>"• "+callText(c)+(c.target?`  ${c.target.role} "${c.target.name}"`:"")));
+  more("c",`Steps (${s.calls.length})`,s.calls.map(c=>"• "+callText(c)+(c.target?`  ${c.target.role} `+(c.target.input?`named after ${c.target.input}`:`"${c.target.name}"`):"")).concat(s.needs&&s.needs.length?["Only on pages that also have: "+s.needs.join(", ")]:[]));
   more("h","History",(s.history||[]).map(t=>"• "+t));R.appendChild(r)}
  R.scrollTop=top}
 // The row of agents, and the details of one. Details follow the working agent until one is clicked.

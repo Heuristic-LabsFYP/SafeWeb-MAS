@@ -76,6 +76,16 @@ class ElementTarget(FrozenModel):
         description="State of a checkbox or switch the skill clicks. Clicking one in the other "
         "state would do the opposite, so the skill then does not fit the page.",
     )
+    input: str | None = Field(
+        default=None,
+        description="The element is an entry named after the value of this skill input, such as "
+        "the suggestion picked after typing a name. ``name`` is then empty.",
+    )
+
+    def __str__(self) -> str:
+        return (
+            f"{self.role} named after {self.input}" if self.input else f"{self.role} {self.name!r}"
+        )
 
 
 class PrimitiveCall(FrozenModel):
@@ -124,6 +134,11 @@ class SubSkill(FrozenModel):
         description="In a stored skill that goes across pages: how many of the calls each page "
         "takes, in order. Empty when all calls run on one page.",
     )
+    needs: tuple[ElementTarget, ...] = Field(
+        default=(),
+        description="In a stored skill: elements the page it starts on must also have. They tell "
+        "that page from another one with the same controls, where the skill went wrong.",
+    )
 
     @model_validator(mode="after")
     def _parts_cover_calls(self) -> Self:
@@ -134,6 +149,8 @@ class SubSkill(FrozenModel):
     @model_validator(mode="after")
     def _refs_resolve(self) -> Self:
         for i, call in enumerate(self.calls):
+            if call.target and call.target.input and call.target.input not in self.inputs:
+                raise ValueError(f"call {i} picks by undeclared input {call.target.input!r}")
             for ref in call.all_refs():
                 if isinstance(ref, InputRef) and ref.name not in self.inputs:
                     raise ValueError(f"call {i} references undeclared input {ref.name!r}")

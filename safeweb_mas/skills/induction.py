@@ -55,7 +55,14 @@ from safeweb_mas.schema import (
 )
 
 from .filter_save import FilterInput, SkillFilterAndSave, render_program, render_signature
-from .program import coerce_argument, element_role, instantiate, is_toggle, with_targets
+from .program import (
+    coerce_argument,
+    element_role,
+    instantiate,
+    is_toggle,
+    say_where_it_stops,
+    with_targets,
+)
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +90,12 @@ class InductionOptions(BaseModel):
         default=False,
         description="Leave out skills that act on one element twice, or search more than once: "
         "they repeat how the agent tried, not how the task is done.",
+    )
+    pages_by_name: bool = Field(
+        default=False,
+        description="Tell the pages a skill can run on by the names of its elements, not by the "
+        "address it was learned at, and leave out skills that name no element. Otherwise a skill "
+        "learned in one project is not offered in the next, and is saved again there.",
     )
 
 
@@ -724,6 +737,8 @@ class SkillInducer:
         )
 
     def to_skill(self, p: SkillProposal, sub: SubSkill, traj: Trajectory) -> Skill:
+        if self.options.pages_by_name:
+            sub = say_where_it_stops(on_any_page(sub))
         return Skill(
             summary_key=sub.summary,
             domain=sub.domain,
@@ -758,13 +773,24 @@ def feedback(failed: Sequence[Rejected]) -> str:
 # -- the Skill Filter and Save agent that induces -----------------------------------------------
 
 
-_SEARCHES = re.compile(r"search|filter", re.IGNORECASE)
+SEARCH_FIELD = re.compile(r"search|filter", re.IGNORECASE)
+
+
+def on_any_page(sub: SubSkill) -> SubSkill:
+    """``sub`` for every address of its site, if each element it acts on has a name. A page then
+    has to show them all, so the address adds nothing."""
+    if any("bid" in c.args and c.target is None for c in sub.calls):
+        return sub
+    parts = urlsplit(sub.page_url_pattern)
+    return sub.model_copy(update={"page_url_pattern": f"{parts.scheme}://{parts.netloc}/*"})
 
 
 def not_worth_saving(program: SubSkill, options: InductionOptions) -> str | None:
     """Why a program that runs is still no use to a later task; None if it may be."""
     if len(program.calls) < options.min_calls:
         return f"only {len(program.calls)} call(s)"
+    if options.pages_by_name and all(c.target is None for c in program.calls):
+        return "names no element, so it cannot be found again on another page"
     if not options.drop_retries:
         return None
     seen: set[tuple[str, str, str]] = set()
@@ -776,7 +802,7 @@ def not_worth_saving(program: SubSkill, options: InductionOptions) -> str | None
         if key in seen:
             return f"does {call.primitive} on {call.target.name!r} twice"
         seen.add(key)
-        searches += call.primitive == "type" and bool(_SEARCHES.search(call.target.name))
+        searches += call.primitive == "type" and bool(SEARCH_FIELD.search(call.target.name))
     return f"searches {searches} times" if searches > 1 else None
 
 

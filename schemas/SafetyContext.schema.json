@@ -548,6 +548,19 @@
           "description": "State of a checkbox or switch the skill clicks. Clicking one in the other state would do the opposite, so the skill then does not fit the page.",
           "title": "Checked"
         },
+        "input": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The element is an entry named after the value of this skill input, such as the suggestion picked after typing a name. ``name`` is then empty.",
+          "title": "Input"
+        },
         "name": {
           "title": "Name",
           "type": "string"
@@ -1290,6 +1303,15 @@
           },
           "title": "Inputs",
           "type": "object"
+        },
+        "needs": {
+          "default": [],
+          "description": "In a stored skill: elements the page it starts on must also have. They tell that page from another one with the same controls, where the skill went wrong.",
+          "items": {
+            "$ref": "#/$defs/ElementTarget"
+          },
+          "title": "Needs",
+          "type": "array"
         },
         "outputs": {
           "additionalProperties": {

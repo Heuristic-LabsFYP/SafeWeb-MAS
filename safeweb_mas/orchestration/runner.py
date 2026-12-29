@@ -90,7 +90,7 @@ def skills_command(args: argparse.Namespace) -> int:
         print(f"    {s.summary_key}")
         if s.program is not None:
             for c in s.program.calls:
-                what = f" on {c.target.role} {c.target.name!r}" if c.target else ""
+                what = f" on {c.target}" if c.target else ""
                 print(f"    {c.primitive}{what}  [{s.program.page_url_pattern}]")
         if lib.reason(s.id):
             print(f"    status reason: {lib.reason(s.id)}")
