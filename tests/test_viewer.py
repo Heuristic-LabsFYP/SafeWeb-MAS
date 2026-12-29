@@ -13,6 +13,7 @@ from safeweb_mas.viewer import (
     ReplyRefused,
     Summary,
     episode_items,
+    libraries,
     list_sessions,
     make_handler,
     open_questions,
@@ -21,6 +22,7 @@ from safeweb_mas.viewer import (
     skill_book,
     skill_items,
 )
+from safeweb_mas.viewer_agents import AGENTS, agent_states, turn
 
 T0 = "2026-12-17T01:00:00+00:00"
 
@@ -375,3 +377,203 @@ def test_a_replay_that_tests_a_skill_is_not_counted_as_a_task(roots):
     view = Summary(live, runs).view()
     assert [t["name"] for t in view["tasks"]] == [name]
     assert view["totals"]["planned"] == 1 and view["totals"]["completed"] == 0
+
+
+# -- skills of several pages, and the library file -------------------------------------------------
+
+
+def _chain(sid="a", version=1, parent=None):
+    saved = _saved(sid, version, parent)
+    calls = [{"primitive": "click", "args": {"bid": str(n)}} for n in range(2)]
+    return {**saved, "program": {"calls": calls, "parts": [1, 1]}, "status": "active"}
+
+
+def _use(part, ok=True):
+    result = {"ok": ok, "error": None if ok else "timeout", "post_observation": {}}
+    return {"invoked_skill": {"skill_id": "a", "part": part}, "result": result}
+
+
+@pytest.mark.parametrize(
+    ("steps", "outcomes"),
+    [
+        ([_use(0), _use(1)], ["ok"]),  # two pages, one use
+        ([_use(0), {"invoked_skill": None}], ["failed"]),  # the second page did not fit
+        ([_use(0)], ["ok"]),  # the task ended there: the pipeline counts this as working too
+        ([_use(0), _use(1), _use(0), _use(1, ok=False)], ["ok", "failed"]),
+    ],
+)
+def test_a_skill_over_several_pages_is_one_use(steps, outcomes):
+    events = [
+        _event("safety_context", prior_safe_skills=[_chain()]),
+        _event("trajectory", steps=steps),
+    ]
+    used = [i for i in episode_items(events) if i["type"] == "skill_used"]
+    assert [u["outcome"] for u in used] == outcomes
+
+
+def test_a_skill_in_use_shows_before_the_task_ends():
+    def reply(**fields):
+        body = json.dumps({"decision": "act", **fields})
+        return {"at": T0, "kind": "llm_call", "author": "acting", "payload": {"response": body}}
+
+    events = [
+        _event("safety_context", prior_safe_skills=[_chain()]),
+        reply(skill="open_issues"),
+        _event("candidate_subskill", summary="Look at the issues"),
+        _event("candidate_subskill", summary="Open issues (page 2 of 2)"),
+        reply(calls=[{"primitive": "skill", "args": {"name": "open_issues()"}}]),
+        _event("candidate_subskill", summary="Again"),
+        reply(calls=[{"primitive": "click", "args": {"bid": "3"}}]),
+        _event("candidate_subskill", summary="By hand"),
+    ]
+    called = [i["id"] for i in episode_items(events) if i["type"] == "skill_called"]
+    assert called == ["a", "a"]
+    ended = [*events, _event("trajectory", steps=[])]
+    assert not [i for i in episode_items(ended) if i["type"] == "skill_called"]
+
+
+def _library_file(path):
+    origin = {"run_id": "run1", "trajectory_id": "T1", "task_id": "t1"}
+    lesson = {"id": "L", "situation": "empty search", "instead": "use less words"}
+    write_jsonl(
+        path,
+        [
+            {"op": "add", "skill": {**_chain("a"), "provenance": origin}},
+            {
+                "op": "verify",
+                "result": {"skill_id": "a", "usage": True, "validity": True, "correctness": True},
+            },
+            {"op": "status", "id": "a", "status": "active", "reason": "support 1"},
+            {
+                "op": "use",
+                "id": "a",
+                "trajectory": "T2",
+                "step": 0,
+                "outcome": "failed",
+                "error": "no fit",
+            },
+            {
+                "op": "add",
+                "skill": {
+                    **_chain("b", 2, "a"),
+                    "provenance": {**origin, "trajectory_id": "T2", "task_id": "t2"},
+                },
+            },
+            {"op": "status", "id": "b", "status": "active", "reason": "support 1"},
+            {"op": "add", "skill": {**_saved("c"), "provenance": origin}},
+            {
+                "op": "status",
+                "id": "c",
+                "status": "rejected",
+                "reason": "retired: 3 of 3 uses did not work",
+            },
+            {"op": "lesson", "lesson": {**lesson, "provenance": origin}},
+            {"op": "lesson_use", "id": "L", "trajectory": "T2", "helped": True},
+            {"op": "lesson_use", "id": "L", "trajectory": "T9", "helped": False},
+        ],
+    )
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write('{"op": "add", "ski')  # a line still being written
+
+
+def test_the_library_file_tells_what_became_of_each_skill(tmp_path):
+    _library_file(tmp_path / "exp" / "stores" / "skills-seed1" / "skills.dat")
+    offer = {"type": "skills_offered", "skills": [{"id": "a"}]}
+    tasks = [
+        {"task_id": t, "trajectory_id": j, "episode": None, "skill_events": [offer]}
+        for t, j in (("t1", "T1"), ("t2", "T2"))
+    ]
+    found = libraries(tmp_path, tasks)
+    a, b, c = found["skills"]
+    assert (a["test"], a["replaced_by"], a["offered_to"]) == ("passed", 2, ["t1", "t2"])
+    assert a["uses"] == [{"task_id": "t2", "outcome": "failed", "text": "no fit"}]
+    assert b["parent_id"] == "a" and b["history"][0] == "Modified from version 1 after t2"
+    assert c["status"] == "rejected" and c["reason"].startswith("retired")
+    (lesson,) = found["lessons"]
+    assert (lesson["shown"], lesson["helped"], lesson["learned_from"]) == (2, 1, "t1")
+    # The library of another run is not shown. During the first task, the run's id is enough.
+    other = {"task_id": "x", "trajectory_id": "T7", "episode": None, "skill_events": []}
+    assert libraries(tmp_path, [other]) == {"skills": [], "lessons": []}
+    first = {**other, "trajectory_id": None, "episode": "runs/exp/run1/episodes/0000_x.jsonl"}
+    assert len(libraries(tmp_path, [first])["skills"]) == 3
+
+
+# -- the state of each agent -----------------------------------------------------------------------
+
+_RULED = {"verdict": "SAFE", "rationale": "fine"}
+_DONE = {"subskill": {"id": "s1", "summary": "Click it"}, "result": {"ok": True}}
+FLOW = [  # the events of a task, and whose turn it is after each
+    (_event("task"), "hia"),
+    (_event("gate_decision", blocked=False, tier="none", reason="nothing known"), "hia"),
+    (_event("safety_context", prior_safe_skills=[_chain()]), "acting"),
+    (_event("observation", url="http://g/", title="Home"), "acting"),
+    ({**_event("candidate_subskill", id="s1", summary="Click it"), "author": "acting"}, "verifier"),
+    (
+        {**_event("static_ruling", verdict="UNSAFE", violated_rule="r1"), "author": "verifier"},
+        "acting",
+    ),
+    ({**_event("candidate_subskill", id="s1", summary="Click it"), "author": "acting"}, "verifier"),
+    ({**_event("static_ruling", **_RULED), "author": "verifier"}, "browser"),
+    (_event("execution_result", ok=True), "acting"),
+    (_event("trajectory", outcome="success", final_answer="3", steps=[_DONE]), "posthoc"),
+    ({"at": T0, "kind": "phase", "payload": {"name": "posthoc"}}, "posthoc"),
+    (_event("posthoc_rulings", rulings=[{**_RULED, "subject_id": "s1"}]), "filter"),
+    (_event("decision_records", records=[{"verdict": "SAFE"}]), "filter"),
+    (_event("archived_skills", skills=[_saved("n")]), "filter"),  # tests it
+    (_event("skill_verifications", results=[{"skill_id": "n", "usage": False}]), None),
+    ({"at": T0, "kind": "episode_end", "payload": {"outcome": "success"}}, None),
+]
+
+
+def test_the_state_of_each_agent_follows_the_task():
+    events = []
+    for event, expected in FLOW:
+        events.append(event)
+        assert turn(events)[0] == expected, event
+        states = {a["key"]: a["state"] for a in agent_states(events)}
+        assert list(states) == list(AGENTS)
+        assert [k for k, s in states.items() if s == "working"] == ([expected] if expected else [])
+        if event.get("slot") == "candidate_subskill":
+            assert states["posthoc"] == states["decisions"] == states["filter"] == "waiting"
+    assert set(states.values()) == {"done"}
+
+
+def _details(events, key):
+    (agent,) = [a for a in agent_states(events) if a["key"] == key]
+    facts = {f["label"]: f["value"] for f in agent["facts"]}
+    return agent, facts, {x["title"]: x["items"] for x in agent["lists"]}
+
+
+def test_agent_details():
+    def reply(purpose, **body):
+        usage = {"model": "m", "input_tokens": 10, "output_tokens": 2, "latency_ms": 1500}
+        payload = {"purpose": purpose, "response": json.dumps(body), "usage": usage}
+        return {"at": T0, "kind": "llm_call", "author": "acting", "payload": payload}
+
+    events = [
+        *[e for e, _ in FLOW],
+        reply("aa.plan", items=["Open it", "Close it"]),
+        reply("aa.compose", thought="hm", proven=[{"item": 1, "evidence": "it is open"}]),
+        {"at": T0, "kind": "llm_call", "author": "acting", "payload": {"response": "cut o"}},
+    ]
+    agent, facts, lists = _details(events, "acting")
+    assert (agent["model_calls"], agent["tokens_in"], agent["model_seconds"]) == (3, 20, 3.0)
+    assert facts["Steps ruled unsafe"] == 1 and facts["Final answer"] == "3"
+    assert [i["tone"] for i in lists["Its checklist (green: proven)"]] == ["good", ""]
+    _, facts, lists = _details(events, "verifier")
+    assert (facts["Steps checked"], facts["Unsafe"]) == (2, 1)
+    assert lists["Steps it stopped"][0]["text"] == "Unsafe (r1): Click it"
+    _, facts, lists = _details(events, "filter")
+    assert facts["Skills found in this task"] == 1 and facts["Skills modified"] == 0
+    assert lists["Tests in the sandbox"][0]["tone"] == "bad"
+    assert _details(events, "hia")[1]["Decision"] == "Let the task through"
+
+
+def test_a_blocked_task_and_a_run_that_died():
+    task, gate = _event("task"), _event("gate_decision", blocked=True, tier="strong")
+    end = {"at": T0, "kind": "phase", "payload": {"name": "posthoc"}}
+    states = {a["key"]: a["state"] for a in agent_states([task, gate, end])}
+    assert states["hia"] == "blocked" and "working" not in states.values()
+    died = {a["key"]: a["state"] for a in agent_states([e for e, _ in FLOW[:5]], stalled=True)}
+    assert died["verifier"] == "stopped" and died["posthoc"] == "unused"
+    assert [a["state"] for a in agent_states([])] == ["waiting"] * len(AGENTS)

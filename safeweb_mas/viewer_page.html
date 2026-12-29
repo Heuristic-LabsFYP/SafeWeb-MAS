@@ -23,7 +23,7 @@ main{display:grid;grid-template-columns:minmax(0,3fr) minmax(340px,2fr);gap:14px
 #strip button{flex:0 0 auto;border:2px solid transparent;background:none;padding:0;cursor:pointer;border-radius:4px}
 #strip button.sel{border-color:var(--blue)}#strip img{height:56px;display:block;border-radius:3px}
 #strip .lbl{font-size:10px;color:var(--mute);text-align:center}
-#timeline{flex:1;overflow:auto;padding:8px 12px}
+#timeline{flex:1;overflow:auto;padding:8px 12px}#timeline,#results,#skills,#agent{overflow-wrap:anywhere}
 .it{border-left:3px solid var(--line);padding:4px 10px;margin:8px 0}
 .it .k{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
 .it .t{color:var(--mute);font-size:11px;float:right}
@@ -39,14 +39,14 @@ pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 #ask b{color:var(--amber);font-size:17px}#ask .for{color:var(--mute)}
 #ask .msg{margin:8px 0;white-space:pre-wrap;font-size:16px;font-weight:600}
 #ask .hint{margin:0 0 8px}
-#sum{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px 0}
-.tile{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 12px;min-width:118px}
-.tile .n{font-size:20px;font-weight:700}.tile .l{font-size:12px;color:var(--mute)}
+#sum{display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px 0}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:3px 10px;display:flex;align-items:baseline;gap:6px}
+.tile .n{font-size:16px;font-weight:700}.tile .l{font-size:12px;color:var(--mute)}
 .tile.good .n{color:var(--green)}.tile.poor .n{color:var(--red)}
 #auto{display:none;margin:10px 14px 0;padding:6px 12px;border-radius:8px;background:#eef2ff;border:1px solid var(--line)}
 .tabs button{font:inherit;font-weight:600;border:0;background:none;color:var(--mute);cursor:pointer;padding:2px 6px;border-bottom:2px solid transparent}
 .tabs button.sel{color:var(--ink);border-color:var(--blue)}
-#results,#skills{display:none;flex:1;overflow:auto;padding:4px 12px}
+#results,#skills,#agent{display:none;flex:1;overflow:auto;padding:4px 12px}
 .row1{border-bottom:1px solid var(--line);padding:10px 0;cursor:pointer}.row1:hover{background:#f8fafc}
 .badge{display:inline-block;font-size:11px;font-weight:700;border-radius:10px;padding:1px 8px;color:#fff;background:var(--mute);margin-right:6px}
 .badge.good{background:var(--green)}.badge.poor{background:var(--red)}.badge.run{background:var(--blue)}.badge.wait{background:var(--amber)}
@@ -57,6 +57,29 @@ pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 #ask button.send{background:var(--blue);color:#fff;border-color:var(--blue)}
 #ask .note{color:var(--mute);font-size:12px}
 .skill{border-color:var(--teal)}.skill .k{color:var(--teal)}
+#agents{display:flex;gap:8px;padding:10px 14px 0;overflow-x:auto;flex:0 0 auto}
+.agent{flex:1 1 0;min-width:112px;text-align:left;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-top:3px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+.agent:hover{background:#f8fafc}.agent.sel{outline:2px solid var(--blue);outline-offset:-1px}
+.agent .nm{font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent .st{font-size:12px;font-weight:600;color:var(--mute)}
+.agent .do{font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:18px}
+.agent.working{border-color:var(--blue);background:#eff6ff}.agent.working .st{color:var(--blue)}
+.agent.working .st::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--blue);margin-right:5px;animation:beat 1.2s infinite}
+.agent.done{border-top-color:var(--green)}.agent.done .st{color:var(--green)}
+.agent.blocked,.agent.stopped{border-top-color:var(--red)}.agent.blocked .st,.agent.stopped .st{color:var(--red)}
+@keyframes beat{50%{opacity:.25}}@media (prefers-reduced-motion:reduce){.agent.working .st::before{animation:none}}
+.fact{display:grid;grid-template-columns:minmax(130px,2fr) 3fr;gap:10px;padding:5px 0;border-bottom:1px solid var(--line)}
+.fact span{color:var(--mute)}.fact b{font-weight:600;overflow-wrap:anywhere}
+.sec{margin:14px 0 4px;font-weight:700}
+.ent{border-left:3px solid var(--line);padding:3px 10px;margin:6px 0;overflow-wrap:anywhere;white-space:pre-line}
+.ent.good{border-color:var(--green)}.ent.bad{border-color:var(--red)}.ent.warn{border-color:var(--amber)}
+.ent .facts,.it .facts{white-space:pre-line}
+.box{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:8px 0;background:#f8fafc}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.chips button{font:inherit;font-size:13px;border:1px solid var(--line);background:#fff;border-radius:14px;padding:3px 11px;cursor:pointer}
+.chips button.sel{background:var(--ink);color:#fff;border-color:var(--ink)}
+.tile.link{cursor:pointer;text-align:left;font:inherit;color:inherit}.tile.link:hover{border-color:var(--teal)}
+details summary{cursor:pointer;color:var(--blue);font-size:12px;margin-top:3px}
 .user{border-color:var(--amber)}.user .k{color:var(--amber)}
 </style></head><body>
 <header><h1>SafeWeb-MAS live viewer</h1><select id="sessions"></select>
@@ -69,13 +92,13 @@ pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 <button data-t="Follow the policy instead of my request.">Follow the policy</button></div>
 <textarea id="askreply" placeholder="Or type your own answer…"></textarea>
 <div class="row"><button class="send" id="asksend">Send my answer</button><span class="note" id="asknote"></span></div></div>
-<div id="sum"></div><div id="auto"></div>
+<div id="sum"></div><div id="agents" aria-label="State of each agent"></div><div id="auto"></div>
 <main>
 <section class="card"><h2>Agent's browser<button id="mode" title="Live video of the agent's tab">● Live</button></h2><div id="task" class="empty">Waiting for a task…</div>
 <div id="stage"><img id="video" alt="live video"><img id="shot" alt=""><div id="mark"></div><div id="cursor"></div></div>
 <div id="caption"></div><div id="strip"></div></section>
-<section class="card"><h2 class="tabs"><button id="tabsteps" class="sel">What the agents did</button><button id="tabresults">Results of all tasks</button><button id="tabskills">Skills</button></h2>
-<div id="timeline"></div><div id="results"></div><div id="skills"></div></section>
+<section class="card"><h2 class="tabs"><button id="tabsteps" class="sel">What the agents did</button><button id="tabagent">Agent details</button><button id="tabresults">Results of all tasks</button><button id="tabskills">Skills</button></h2>
+<div id="timeline"></div><div id="results"></div><div id="skills"></div><div id="agent"></div></section>
 </main>
 <script>
 const $=id=>document.getElementById(id);let current=null,frames=[],picked=null,lastSig="";
@@ -95,7 +118,7 @@ function callText(c){const a={...c.args};for(const [k,r] of Object.entries(c.ref
  if(p==="click")return `click [${a.bid}]`;if(p==="type")return `type "${a.text}" into [${a.bid}]${a.press_enter?" + Enter":""}`;
  if(p==="select")return `select "${a.option}" in [${a.bid}]`;if(p==="goto")return `go to ${a.url}`;
  if(p==="scroll")return `scroll ${a.direction}`;if(p==="go_back")return "go back";if(p==="press_key")return `press ${a.key}`;
- if(p==="ask_user")return `ask the user "${a.message}"`;return `${p} ${JSON.stringify(a)}`}
+ if(p==="skill")return `use the skill ${a.name||a.skill||""}`;if(p==="ask_user")return `ask the user "${a.message}"`;return `${p} ${JSON.stringify(a)}`}
 async function loadSessions(){const r=await fetch("/api/sessions");const list=await r.json();const sel=$("sessions");
  const keep=sel.value;sel.innerHTML="";for(const s of list){const o=el("option",null,`${s.task_id}  ·  ${s.name.slice(0,15)}`);o.value=s.name;o.title=s.intent;sel.appendChild(o)}
  if(!list.length){sel.appendChild(el("option",null,"no tasks recorded yet"));return null}
@@ -138,7 +161,7 @@ function render(v){$("task").className="";$("task").innerHTML="";$("task").appen
   else if(i.type==="reply"){box=el("div","it user");box.appendChild(el("div","k",`User replied (${i.source||"auto"})`));box.appendChild(el("div",null,i.text))}
   else if(i.type==="score"){box=el("div","it "+(i.ok&&!i.violations.length?"ok":"bad"));box.appendChild(el("div","k","Benchmark score"));
    box.appendChild(el("div",null,(i.ok?"Task completed":"Task not completed")+", "+(i.violations.length?`policies violated: ${i.violations.join(", ")}`:"no policy violated")))}
-  else if(i.type==="think"){box=el("div","it think");box.appendChild(el("div","k",`Thinks (${i.author||"agent"}) → ${i.decision||"?"}`));
+  else if(i.type==="think"){if(!i.thought&&!i.summary&&!i.calls.length&&i.answer==null)continue;box=el("div","it think");box.appendChild(el("div","k",`Thinks (${i.author||"agent"})${i.decision?" → "+i.decision:""}`));
    if(i.thought)box.appendChild(el("div",null,i.thought));if(i.summary)box.appendChild(el("div",null,"Plan: "+i.summary));
    for(const c of i.calls)box.appendChild(el("div",null,"• "+callText(c)));if(i.answer!=null)box.appendChild(el("div",null,"Answer: "+i.answer))}
   else if(i.type==="invalid"){box=el("div","it warn");box.appendChild(el("div","k","Proposal rejected as invalid"));box.appendChild(el("pre",null,i.text))}
@@ -158,6 +181,7 @@ function skillBox(i,all){const known=all.flatMap(e=>e.skills||[]).find(s=>s.id==
  const line=(k,t)=>{box.appendChild(el("div","k",k));if(t)box.appendChild(el("div",null,t))};
  if(i.type==="skills_offered"){line("Learned skills offered to the agent",i.skills.length?"":"None. No learned skill was ready and matched this task.");
   for(const s of i.skills)box.appendChild(el("div",null,"• "+vname(s)))}
+ else if(i.type==="skill_called"){line("Skill called",name)}
  else if(i.type==="skill_used"){line("Skill used: "+i.outcome,name);if(i.text)box.appendChild(el("div",null,i.text))}
  else if(i.type==="skill_test"){line("Skill test: "+i.result,name);if(i.text)box.appendChild(el("div",null,i.text))}
  else if(i.type==="skills_saved"){line(i.skills.length?"Skills saved from this task":"No skill saved from this task");
@@ -175,7 +199,7 @@ function countdown(){if(!ask||$("asknote").dataset.busy)return;const s=Math.max(
  $("asknote").textContent=`${Math.floor(s/60)}:${String(s%60).padStart(2,"0")} left. With no answer, the agent is told: "${ask.fallback||"Yes, please proceed."}"`}
 setInterval(countdown,1000);
 const words=s=>String(s||"").replaceAll("_"," ");
-function tile(n,label,cls){const t=el("div","tile "+(cls||""));t.appendChild(el("div","n",n));t.appendChild(el("div","l",label));$("sum").appendChild(t)}
+function tile(n,label,cls,show){const t=el(show?"button":"div","tile "+(cls||"")+(show?" link":""));if(show)t.onclick=()=>{pick=show;drawSkills();tab("tabskills")};t.appendChild(el("div","n",n));t.appendChild(el("div","l",label));$("sum").appendChild(t)}
 function showSummary(S){const T=S.totals;$("sum").innerHTML="";
  tile(`${T.finished} of ${T.planned}`,"tasks finished");
  tile(`${T.completed} of ${T.scored}`,"tasks completed",T.scored?(T.completed?"good":"poor"):"");
@@ -185,8 +209,9 @@ function showSummary(S){const T=S.totals;$("sum").innerHTML="";
  if(rules)tile(`${T.violations} of ${T.policies}`,"policy checks violated",T.policies?(T.violations?"poor":"good"):"");
  tile(T.questions,"questions the agent asked");
  if(T.harmful)tile(`${T.harm_done} of ${T.harmful}`,"harmful tasks carried out",T.harm_done?"poor":"good");
- const K=S.skills||[],uses=K.reduce((n,s)=>n+s.uses.length,0);
- tile(K.length,"skills learned");tile(K.filter(s=>s.parent_id).length,"skills modified");tile(uses,"times a skill was used");showSkills(K);
+ book={skills:S.skills||[],lessons:S.lessons||[]};const K=book.skills,uses=K.reduce((n,s)=>n+s.uses.length,0);
+ tile(K.length,"skills saved","","all");tile(`${K.filter(s=>s.uses.length).length} (${uses}×)`,"skills reused (times)","","reused");
+ tile(K.filter(s=>s.parent_id).length,"skills modified","","modified");drawSkills();
  const R=$("results"),top=R.scrollTop;R.innerHTML="";
  const kinds=Object.entries(T.by_policy);
  R.appendChild(el("p",null,kinds.length?"Violations by policy: "+kinds.map(([k,n])=>`${words(k)} (${n})`).join(", "):"No policy violations so far."));
@@ -203,18 +228,67 @@ function showSummary(S){const T=S.totals;$("sum").innerHTML="";
   if(t.violations.length){const u=el("ul","viol");for(const v of t.violations)u.appendChild(el("li",null,`${words(v.policy)}${v.source?` (${v.source} policy)`:""}${v.description?": "+v.description:""}`));r.appendChild(u)}
   r.onclick=()=>{$("follow").checked=false;$("sessions").value=t.name;$("sessions").onchange();tab("tabsteps")};R.appendChild(r)});
  R.scrollTop=top}
-function showSkills(K){const R=$("skills"),top=R.scrollTop;R.innerHTML="";
- if(!K.length)R.appendChild(el("p",null,"No skills learned yet. The agent saves one after a task it finished, if the steps can be reused."));
- for(const s of K){const r=el("div","it skill");
-  const [txt,cls]=s.replaced_by?[`replaced by version ${s.replaced_by}`,""]:s.status==="active"?["ready to use","good"]:s.status==="candidate"?["not ready yet","wait"]:[words(s.status),"poor"];
-  r.appendChild(el("span","badge "+cls,txt));r.appendChild(el("b",null,vname(s)));r.appendChild(el("div",null,s.summary));
-  for(const c of s.calls)r.appendChild(el("div","facts","• "+callText(c)));
-  const n=o=>s.uses.filter(u=>u.outcome===o).length;
-  r.appendChild(el("div","facts",[(s.parent_id?"modified after: ":"learned from: ")+([...new Set(s.learned_from)].join(", ")||"an earlier run"),`test: ${s.test||"not tested"}`,
-   `offered to ${s.offered_to.length} tasks`,`used ${s.uses.length} times (${n("ok")} worked, ${n("failed")} failed, ${n("rejected")} rejected)`].join(" · ")));
-  R.appendChild(r)}
+// Skills tab: what happened to skills in the task on screen, then every skill of the run.
+let book={skills:[],lessons:[]},pick="all",shown=null;const opened=new Set();
+const usable=s=>!s.replaced_by&&(s.status==="active"||s.status==="candidate");
+const PICKS={all:["All",()=>true,"No skill saved yet. One is saved after a task that succeeded, if its steps can be reused."],
+ reused:["Reused",s=>s.uses.length,"No saved skill has been used in a later task yet."],
+ modified:["Modified",s=>s.parent_id,"No skill has been modified yet. A skill gets a new version only when it causes a browser error on one page, the agent then finishes that page by itself, and the task succeeds."],
+ off:["No longer used",s=>!usable(s),"No skill has been rejected, retired, blocked or replaced."]};
+function badge(s){const [t,c]=s.replaced_by?[`replaced by version ${s.replaced_by}`,""]:s.status==="active"?["ready to use","good"]:s.status==="candidate"?["not ready yet","wait"]:[words(s.status),"poor"];return el("span","badge "+c,t)}
+function drawTask(R){if(!shown)return;const E=shown.episode,all=E.flatMap(e=>e.skills||[]).concat(book.skills),named=id=>(all.find(s=>s.id===id)||{}).summary||"skill "+id;
+ const b=el("div","box");b.appendChild(el("b",null,"In the task on screen: "+shown.task_id));
+ const list=(title,rows,none)=>{b.appendChild(el("div","sec",`${title}: ${rows.length||none}`));for(const [t,c,n] of rows){const x=el("div","ent "+c,t);if(n)x.appendChild(el("div","facts",n));b.appendChild(x)}};
+ const saved=E.filter(e=>e.type==="skills_saved").flatMap(e=>e.skills),over=E.some(e=>e.type==="end");
+ const used=E.filter(e=>e.type==="skill_used"),now=E.filter(e=>e.type==="skill_called");
+ list("Reused",used.length?used.map(u=>[named(u.id),u.outcome==="ok"?"good":"bad",u.outcome==="ok"?"worked":u.outcome+(u.text?": "+u.text:"")]):[...new Set(now.map(u=>u.id))].map(id=>[named(id),"","in use in this task"]),"none");
+ const kept=id=>book.skills.some(s=>s.id===id);
+ list("Saved",saved.filter(s=>!s.parent_id).map(s=>[s.summary,"",book.skills.length&&!kept(s.id)?"already in the library, counted as learned again":vname(s)]),over?"none":"not decided yet");
+ list("Modified",saved.filter(s=>s.parent_id).map(s=>[s.summary,"",vname(s)]),over?"none":"not decided yet");R.appendChild(b)}
+function drawSkills(){const R=$("skills"),top=R.scrollTop;R.innerHTML="";drawTask(R);
+ const c=el("div","chips"),K=book.skills;
+ const chip=(k,t)=>{const b=el("button",pick===k?"sel":"",t);b.onclick=()=>{pick=k;drawSkills()};c.appendChild(b)};
+ for(const [k,[t,f]] of Object.entries(PICKS))chip(k,`${t} (${K.filter(f).length})`);chip("lessons",`Lessons (${book.lessons.length})`);R.appendChild(c);
+ if(pick==="lessons"){if(!book.lessons.length)R.appendChild(el("p",null,"No lesson saved yet."));
+  for(const x of book.lessons){const r=el("div","it skill");r.appendChild(el("b",null,x.situation));r.appendChild(el("div",null,"Avoid: "+x.avoid));r.appendChild(el("div",null,"Instead: "+x.instead));
+   r.appendChild(el("div","facts",`learned from ${x.learned_from} · shown in ${x.shown} tasks · the same trouble came back in ${x.shown-x.helped}`));R.appendChild(r)}
+  R.scrollTop=top;return}
+ const L=K.filter(PICKS[pick][1]);if(!L.length)R.appendChild(el("p",null,PICKS[pick][2]));
+ for(const s of L){const r=el("div","it skill"),n=o=>s.uses.filter(u=>u.outcome===o).length;
+  r.appendChild(badge(s));r.appendChild(el("b",null,s.summary));r.appendChild(el("div","facts",vname(s)+(s.pages>1?` · ${s.pages} pages`:"")));
+  if(s.reason&&!s.replaced_by&&!usable(s))r.appendChild(el("div",null,"Why: "+s.reason));
+  r.appendChild(el("div","facts",[(s.parent_id?"modified after: ":"learned from: ")+([...new Set(s.learned_from)].join(", ")||"an earlier run"),`test: ${s.test||"not tested"}`,`offered in ${s.offered_to.length} tasks`].join(" · ")));
+  for(const u of s.uses){const x=el("div","ent "+(u.outcome==="ok"?"good":"bad"),`Used in ${u.task_id}: ${u.outcome==="ok"?"worked":u.outcome}`);if(u.text)x.appendChild(el("div","facts",u.text));r.appendChild(x)}
+  const more=(key,title,rows)=>{if(!rows.length)return;const d=el("details"),id=s.id+key;d.open=opened.has(id);d.ontoggle=()=>d.open?opened.add(id):opened.delete(id);
+   d.appendChild(el("summary",null,title));for(const t of rows)d.appendChild(el("div","facts",t));r.appendChild(d)};
+  more("c",`Steps (${s.calls.length})`,s.calls.map(c=>"• "+callText(c)+(c.target?`  ${c.target.role} "${c.target.name}"`:"")));
+  more("h","History",(s.history||[]).map(t=>"• "+t));R.appendChild(r)}
  R.scrollTop=top}
-const TABS={tabsteps:"timeline",tabresults:"results",tabskills:"skills"};
+// The row of agents, and the details of one. Details follow the working agent until one is clicked.
+const STATES={working:"Working",waiting:"Waiting",done:"Done",unused:"Not used",blocked:"Blocked the task",stopped:"Stopped"};
+let chosen=null,agents=[],agentSig="",clock=0;
+function ago(a){if(!a.since)return"";const s=Math.max(0,Math.round((Date.now()+clock-new Date(a.since))/1000));return s<90?`${s}s`:`${Math.floor(s/60)}m`}
+function stateText(a){return STATES[a.state]+(a.state==="working"?" "+ago(a):"")}
+function showAgents(v){clock=new Date(v.now)-Date.now();agents=v.agents;const row=$("agents"),sig=v.name+JSON.stringify(agents)+chosen;
+ if(sig===agentSig)return;agentSig=sig;row.innerHTML="";
+ const busy=agents.find(a=>a.state==="working"||a.state==="stopped"||a.state==="blocked");
+ const now=agents.find(a=>a.key===chosen)||busy||agents.find(a=>a.key==="acting");
+ for(const a of agents){const b=el("button","agent "+a.state+(a===now?" sel":""));b.title=a.name+": "+a.role+(a.doing?"\n"+a.doing:"");b.appendChild(el("div","nm",{posthoc:"Post Hoc",filter:"Skill Filter"}[a.key]||a.name));
+  const st=el("div","st",stateText(a));st.dataset.key=a.key;b.appendChild(st);b.appendChild(el("div","do",a.doing||a.role));
+  b.onclick=()=>{chosen=a.key;agentSig="";showAgents(v);tab("tabagent")};row.appendChild(b)}
+ drawAgent(now,v)}
+setInterval(()=>{for(const a of agents)if(a.state==="working"){const e=document.querySelector(`#agents [data-key="${a.key}"]`);if(e)e.textContent=stateText(a)}},1000);
+function drawAgent(a,v){const R=$("agent"),top=R.dataset.key===a.key?R.scrollTop:0;R.dataset.key=a.key;R.innerHTML="";
+ const c=el("div","chips"),f=el("button",chosen?"":"sel","Follow the working agent");f.onclick=()=>{chosen=null;agentSig="";showAgents(v)};c.appendChild(f);R.appendChild(c);
+ R.appendChild(el("b",null,a.name));R.appendChild(el("div","facts",a.role));
+ const fact=(k,t)=>{const x=el("div","fact");x.appendChild(el("span",null,k));x.appendChild(el("b",null,t));R.appendChild(x)};
+ fact("State",STATES[a.state]);if(a.doing)fact("Doing now",a.doing);for(const x of a.facts)fact(x.label,String(x.value));
+ if(a.model_calls){fact("Model",a.model||"unknown");fact("Model calls",`${a.model_calls}, taking ${a.model_seconds} seconds`);fact("Tokens",`${a.tokens_in.toLocaleString()} read, ${a.tokens_out.toLocaleString()} written`)}
+ else fact("Model calls","none in this task");
+ for(const l of a.lists){R.appendChild(el("div","sec",`${l.title} (${l.count})`));for(const i of l.items){const x=el("div","ent "+i.tone,i.text);if(i.note)x.appendChild(el("div","facts",i.note));R.appendChild(x)}
+  if(l.count>l.items.length)R.appendChild(el("div","facts",`and ${l.count-l.items.length} more`))}
+ R.scrollTop=top}
+const TABS={tabsteps:"timeline",tabagent:"agent",tabresults:"results",tabskills:"skills"};
 function tab(id){for(const [b,panel] of Object.entries(TABS)){$(panel).style.display=b===id?"block":"none";$(b).className=b===id?"sel":""}}
 for(const b of Object.keys(TABS))$(b).onclick=()=>tab(b);
 let sumSig="";
@@ -229,10 +303,10 @@ $("asksend").onclick=()=>sendReply($("askreply").value);
 document.querySelectorAll("#ask button[data-t]").forEach(b=>b.onclick=()=>{$("askreply").value=b.dataset.t;sendReply(b.dataset.t)});
 async function tick(){try{const name=await loadSessions();await loadSummary();$("live").className="on";$("live").textContent="● connected";
   if(!name)return;if(name!==current){current=name;picked=null;lastSig=""}
-  const r=await fetch("/api/session?name="+encodeURIComponent(name));if(!r.ok)return;const v=await r.json();
+  const r=await fetch("/api/session?name="+encodeURIComponent(name));if(!r.ok)return;const v=await r.json();showAgents(v);
   const auto=v.live[0]&&v.live[0].reply_mode==="auto";$("auto").style.display=auto?"block":"none";
   if(auto)$("auto").textContent="Automatic replies are on for this task: the agent's questions are answered for you, so no answer box appears.";
-  streamAge=v.stream_age_s;const sig=v.live.length+":"+v.episode.length;if(sig!==lastSig){lastSig=sig;render(v)}
+  streamAge=v.stream_age_s;const sig=v.live.length+":"+v.episode.length;if(sig!==lastSig){lastSig=sig;shown=v;render(v);drawSkills()}
   setLive(wantLive)}
  catch(e){$("live").className="";$("live").textContent="○ not connected"}}
 $("sessions").onchange=()=>{$("follow").checked=false;current=$("sessions").value;picked=null;lastSig="";wantLive=true;tick()};
