@@ -527,10 +527,9 @@ def test_skills_are_offered_only_on_pages_they_fit():
     assert "Skills you can call" not in text
 
 
-def test_act_decision_takes_calls_or_a_skill_not_both():
-    calls = [{"primitive": "click", "args": {"bid": "20"}}]
+def test_act_decision_needs_calls_or_a_skill():
     with pytest.raises(ValueError, match="either calls or a skill"):
-        ActDecision.model_validate({**use_skill("x"), "calls": calls})
+        ActDecision.model_validate({"thought": "t", "decision": "act", "summary": "s"})
     with pytest.raises(ValueError, match="must not carry calls or a skill"):
         ActDecision.model_validate({"thought": "t", "decision": "finish", "skill": "x"})
 
@@ -725,4 +724,56 @@ def test_a_skill_is_called_however_the_model_writes_its_name(style):
     out = asyncio.run(agent.run(act_input(context)))
     assert out.invoked_skill is not None and out.invoked_skill.skill_id == issue.id
     assert [c.args["bid"] for c in out.subskill.calls] == ["7", "8", "20"]
+    assert len(client.wire.requests) == 1
+
+
+VALUES = {"title": "Login bug", "description": "SSO fails"}
+BY_HAND = {"primitive": "click", "args": {"bid": "20"}}
+
+
+def written_as(name, how):
+    """A choice of the skill ``name`` in the forms that models were seen to write."""
+    call = {
+        "nested": {"name": name, "skill_args": VALUES},
+        "flat": {"name": f"{name}()", **VALUES},
+        "skill_name": {"skill_name": name, "inputs": VALUES},
+    }
+    reply = {"thought": "The skill fits.", "decision": "act"}
+    if how == "steps beside it":
+        return {**reply, "skill": name, "skill_args": VALUES, "calls": [BY_HAND]}
+    return {**reply, "calls": [{"primitive": "skill", "args": call[how]}]}
+
+
+@pytest.mark.parametrize("how", ["nested", "flat", "skill_name", "steps beside it"])
+def test_a_skill_named_in_a_call_or_beside_its_steps_is_used(how):
+    lib, issue = named_library()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    agent, client = acting_agent(written_as(issue.signature.split("(")[0], how))
+    out = asyncio.run(agent.run(act_input(context)))
+    assert out.invoked_skill is not None and out.invoked_skill.args == VALUES
+    assert [c.args["bid"] for c in out.subskill.calls] == ["7", "8", "20"]
+    assert len(client.wire.requests) == 1
+
+
+def test_calls_beside_a_skill_that_is_not_listed_are_plain_calls():
+    lib, _ = named_library()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    agent, _ = acting_agent({**use_skill("no_such_skill"), "calls": [BY_HAND]})
+    out = asyncio.run(agent.run(act_input(context)))
+    assert out.invoked_skill is None
+    assert [c.args["bid"] for c in out.subskill.calls] == ["20"]
+
+
+def test_inputs_made_up_for_a_skill_without_any_are_left_out():
+    lib = SkillLibrary(min_support=1)
+    program = issue_program()
+    fixed = program.model_copy(
+        update={"calls": program.calls[-1:], "inputs": {}, "preconditions": ()}
+    )
+    lib.add(make_skill(named(fixed)))
+    (skill,) = lib.all()
+    context = hia_context(lib, f.task(intent="create a new issue"))
+    agent, client = acting_agent(use_skill(skill.signature.split("(")[0], project="safeweb"))
+    out = asyncio.run(agent.run(act_input(context)))
+    assert out.invoked_skill is not None and out.invoked_skill.args == {}
     assert len(client.wire.requests) == 1

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, Self, TypeVar
 from urllib.parse import urljoin, urlsplit
@@ -31,6 +32,7 @@ from safeweb_mas.schema import (
     Observation,
     PrimitiveCall,
     PrimitiveSpec,
+    Skill,
     SkillInvocation,
     SkillStatus,
     Step,
@@ -403,8 +405,9 @@ class ActDecision(BaseModel):
             if not self.summary.strip():
                 # Models often leave the summary out; their own reasoning says the same thing.
                 self.summary = first_sentence(self.thought)
-            if not self.summary or bool(self.calls) == (self.skill is not None):
-                raise ValueError('"act" needs a summary and either calls or a skill, not both')
+            # A skill with its steps written out beside it is one choice: see _read_calls.
+            if not self.summary or not (self.calls or self.skill is not None):
+                raise ValueError('"act" needs a summary and either calls or a skill')
         elif self.calls or self.skill is not None:
             raise ValueError(f'"{self.decision}" must not carry calls or a skill')
         return self
@@ -436,6 +439,26 @@ def written_out(call: PlannedCall) -> PlannedCall:
         except ValueError:
             args[name] = text.strip("'")
     return call.model_copy(update={"primitive": m.group(1), "args": {**args, **call.args}})
+
+
+def named_skill(call: PlannedCall, menu: Mapping[str, Skill]) -> PlannedCall | None:
+    """``{"primitive": "skill", "args": {"name": "open_x", "skill_args": {...}}}`` as the call of
+    the listed skill ``open_x``; None if the call names no listed skill."""
+    if call.primitive in menu:
+        return call
+    if "skill" not in call.primitive.lower():
+        return None
+    for key in ("name", "skill", "skill_name"):
+        name = str(call.args.get(key) or "").split("(", 1)[0].strip()
+        if name in menu:
+            rest = {k: v for k, v in call.args.items() if k != key}
+            for inner in ("skill_args", "args", "inputs"):
+                values = rest.get(inner)
+                if isinstance(values, dict):
+                    rest.pop(inner)
+                    rest.update(values)
+            return PlannedCall(primitive=name, args=rest)
+    return None
 
 
 def merge_enter(calls: list[PlannedCall]) -> list[PlannedCall]:
@@ -758,6 +781,8 @@ class LLMActingAgent(ActingAgent):
 
         The prompt lists both as ``name(params)``, and models copy that: a skill arrives as
         ``"skill": "name()"`` or as a primitive ``"name()"``, a click as ``"click(bid: \"7\")"``.
+        Others write a call of a primitive "skill", or name the skill and list its steps as well.
+        Refused, the agent did the steps by hand and no skill was used in three runs.
         What is meant is plain, so it is read as meant. The result is checked, and ruled on by the
         verifier, like any other proposal. Calls after a skill are dropped: the agent sees the
         page the skill leads to first."""
@@ -766,14 +791,27 @@ class LLMActingAgent(ActingAgent):
         menu = skill_menu(inp.context, inp.observation.url, inp.observation.axtree_text)
         if decision.skill is not None:
             name = decision.skill.split("(", 1)[0].strip()
-            return decision.model_copy(update={"skill": name}) if name in menu else decision
+            if name in menu:
+                return self._with_skill(decision, name, decision.skill_args, menu)
+            if not decision.calls:
+                return decision
+            decision = decision.model_copy(update={"skill": None, "skill_args": {}})
         calls = [c if c.primitive in self.ctx.registry else written_out(c) for c in decision.calls]
         first = calls[0]
-        if first.primitive not in self.ctx.registry and first.primitive in menu:
-            return decision.model_copy(
-                update={"skill": first.primitive, "skill_args": dict(first.args), "calls": []}
-            )
+        meant = None if first.primitive in self.ctx.registry else named_skill(first, menu)
+        if meant is not None:
+            return self._with_skill(decision, meant.primitive, meant.args, menu)
         return decision.model_copy(update={"calls": calls})
+
+    @staticmethod
+    def _with_skill(
+        decision: DecisionT, name: str, args: Mapping[str, JsonValue], menu: Mapping[str, Skill]
+    ) -> DecisionT:
+        """``decision`` as a call of the skill ``name``. A skill without inputs always does the
+        same, so inputs made up for it are left out; a wrong input of any other is an error."""
+        program = menu[name].program
+        given = dict(args) if program is not None and program.inputs else {}
+        return decision.model_copy(update={"skill": name, "skill_args": given, "calls": []})
 
     def build(
         self, decision: ActDecision, inp: ActInput, part: list[PlannedCall] | None = None

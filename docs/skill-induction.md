@@ -165,3 +165,14 @@ wrong ones (before: none), so most wrong finishes still get through.
 
 A minimum similarity between task and skill was tried and left out: short tasks score low even
 against the skill made for them.
+
+## Why offered skills were not used
+
+In three runs over mixed tasks no skill was used, for two reasons.
+
+- **The choice was refused.** The agent named the skill in a call of a primitive `skill`, or named it
+  and wrote its steps out as well. Both were sent back as errors, and it then did the steps by hand.
+  Both are now read as the call of that skill (`_read_calls`), and the Verifier rules on it as before.
+- **There was little to reuse.** In the 18 tasks of one run a single sequence of two steps occurred in
+  more than one task, in the 30 of another four did, and no sequence of three. Such a set of tasks
+  cannot show what skills are worth; groups of similar tasks can.
