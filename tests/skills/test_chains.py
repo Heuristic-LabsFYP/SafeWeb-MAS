@@ -228,6 +228,20 @@ def test_a_list_opened_at_the_very_end_is_left_out():
     assert ends_with("[1] textbox 'Name'") == "Guest"  # another page, not a list
 
 
+def test_a_list_that_was_closed_again_is_left_out():
+    field = "[6] textbox 'Username'\n[9] button 'Invite'\n[8] button 'Guest'"
+    opened = f.observation(url=f"{SITE}/members", axtree_text=f"{field}\n[10] menuitem 'Reporter'")
+    guest = step(4, f"{SITE}/members", field, [call("click", bid="8")])
+    guest = guest.model_copy(update={"result": ExecutionResult(ok=True, post_observation=opened)})
+
+    def ends_with(key):
+        after = step(5, f"{SITE}/members", opened.axtree_text, [call("press_key", key=key)])
+        return chains(trajectory(*invite("yjlou", guest, after)))[0].program.calls[-1]
+
+    assert ends_with("Escape").target.name == "Invite"
+    assert ends_with("Enter").target is None or ends_with("Enter").target.name != "Invite"
+
+
 def test_a_chain_that_leaves_a_form_open_says_so():
     (found,) = chains(trajectory(*invite()[:2]))
     client = FakeLLMClient([{"summary": "Invites a user."}], default=None)

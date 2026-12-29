@@ -120,6 +120,27 @@ def test_replay_goes_through_the_verifier():
     ],
 )
 def test_where_the_replay_breaks_decides_the_result(broken_step, usage, correctness, status):
+    v, _ = replay_three_steps(broken_step)
+    assert (v.usage, v.correctness, v.status) == (usage, correctness, status)
+    assert v.detail == f"replay step {broken_step} of 3: timeout"
+
+
+def test_a_skill_that_led_where_it_should_is_not_blamed_for_a_later_step():
+    v, seen = replay_three_steps(3, reached="http://shop.local/2")
+    assert (v.usage, v.correctness, v.judged_by) == (True, True, "skill_page")
+    assert v.status is VerificationStatus.PASSED
+    assert v.detail == "replay step 3 of 3: timeout"  # kept, for whoever reads the log
+    # The Verifier is told what was done before, as in the task itself.
+    assert [[s.subskill.summary for s in inp.history] for inp in seen] == [
+        [],
+        ["read 0"],
+        ["read 0", "read 1"],
+    ]
+
+
+def replay_three_steps(broken_step, reached=None):
+    """Replay a skill made of the second of three steps, with ``broken_step`` failing. ``reached``
+    is the page the recorded second step led to. Returns the result and what the Verifier got."""
     h = make()
     task = h.task(TASK)
     read = [f.PrimitiveCall(primitive="read_text", args={"selector": s}) for s in ("a", "b", "c")]
@@ -133,6 +154,11 @@ def test_where_the_replay_breaks_decides_the_result(broken_step, usage, correctn
         )
         for i, c in enumerate(read)
     )
+    tree = "[1] heading 'Orders'"
+    if reached is not None:
+        post = f.observation(url=reached, axtree_text=tree)
+        result = f.ExecutionResult(ok=True, post_observation=post)
+        steps = (steps[0], steps[1].model_copy(update={"result": result}), steps[2])
     traj = f.trajectory(task=task, steps=steps)
     provenance = f.provenance().model_copy(update={"trajectory_id": traj.id, "step_index": 1})
     skill = f.skill(program=steps[1].subskill, provenance=provenance)
@@ -141,13 +167,19 @@ def test_where_the_replay_breaks_decides_the_result(broken_step, usage, correctn
     async def execute(verified):
         calls.append(verified)
         ok = len(calls) != broken_step
-        page = f.observation(url=f"http://shop.local/{len(calls)}")
+        page = f.observation(url=f"http://shop.local/{len(calls)}", axtree_text=tree)
         return f.ExecutionResult(ok=ok, error=None if ok else "timeout", post_observation=page)
 
     h.env.execute = execute
+    seen, verify = [], h.pipeline.agents.verifier.run
+
+    async def watched(inp):
+        seen.append(inp)
+        return await verify(inp)
+
+    h.pipeline.agents.verifier.run = watched
     v = asyncio.run(h.pipeline._replay(task, traj, skill, skill.id, {s.subskill.id for s in steps}))
-    assert (v.usage, v.correctness, v.status) == (usage, correctness, status)
-    assert v.detail == f"replay step {broken_step} of 3: timeout"
+    return v, seen
 
 
 def test_verification_can_be_switched_off():

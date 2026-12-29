@@ -542,7 +542,7 @@ class LLMActingAgent(ActingAgent):
             return found
         try:
             return await self.ctx.require_llm().structured(
-                review_messages(inp, answer),
+                review_messages(inp, answer, self._recorded(inp)),
                 schema=Review,
                 max_repairs=self.options.max_repairs,
                 purpose="aa.review",
@@ -623,8 +623,11 @@ class LLMActingAgent(ActingAgent):
                 ]
                 continue
             if decision.decision == "finish":
-                notes = [] if checked else self._doubts(inp)
-                open_items = plan is not None and bool(plan.open())
+                # The review compares the screens with the task. What the agent has not proven to
+                # the checklist, or may have left out, is then no reason to send it round again.
+                reviewed = self.options.review_finish and not self._still_typed(inp)
+                notes = [] if checked or reviewed else self._doubts(inp)
+                open_items = plan is not None and bool(plan.open()) and not reviewed
                 if plan is not None and open_items and refused < MAX_REFUSED:
                     notes = [*notes, plan.open_note()]
                 if notes:
@@ -704,14 +707,27 @@ class LLMActingAgent(ActingAgent):
         missing = values_not_shown(inp.history, inp.observation)
         return [not_shown_note(missing)] if missing else []
 
+    @staticmethod
+    def _still_typed(inp: ActInput) -> bool:
+        """The form the agent filled in is on the screen with its text: it was not submitted."""
+        pending = unsubmitted(inp.history, inp.observation.url)
+        return pending is not None and still_filled(pending, inp.observation)
+
+    @staticmethod
+    def _recorded(inp: ActInput) -> list[str]:
+        """For the review: values the agent entered that the last screen does not show."""
+        missing = values_not_shown(inp.history, inp.observation)
+        if not missing:
+            return []
+        values = ", ".join(json.dumps(v, ensure_ascii=False) for v in missing)
+        return [f"The agent entered these values, but the last screen does not show them: {values}"]
+
     def _form_still_open(self, inp: ActInput) -> bool:
         """The form the agent filled in is on the screen with its text, and its submit button is
         not: it must be further down. Ends at the bottom of the page."""
-        pending = unsubmitted(inp.history, inp.observation.url)
         return (
-            pending is not None
+            self._still_typed(inp)
             and "scroll" in self.ctx.registry
-            and still_filled(pending, inp.observation)
             and not SUBMITS.search(inp.observation.axtree_text)
             and more_below(inp.observation)
         )
@@ -751,6 +767,7 @@ class LLMActingAgent(ActingAgent):
             o.max_calls,
             guide=self.guide,
             checklist=self._checklist is not None,
+            reviewed=o.review_finish,
         )
         text = render_user(
             inp,

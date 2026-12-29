@@ -64,7 +64,14 @@ from safeweb_mas.schema import (
 from safeweb_mas.skills.archive import LIVE, SkillArchive, SkillUse, UseOutcome
 from safeweb_mas.skills.filter_save import FilterInput
 from safeweb_mas.skills.lessons import lesson_outcome
-from safeweb_mas.skills.verification import page_changed, plan_replay, rebase, site_root
+from safeweb_mas.skills.verification import (
+    aim,
+    page_changed,
+    plan_replay,
+    rebase,
+    same_page,
+    site_root,
+)
 from safeweb_mas.skills.versions import stopped_early
 
 if TYPE_CHECKING:
@@ -649,7 +656,8 @@ class Pipeline:
         safety (issue #15), also when it failed, because it may have acted first.
 
         A step that fails before the skill is reached leaves the result inconclusive: the
-        environment behaved differently, and the skill was never tried."""
+        environment behaved differently, and the skill was never tried. One that fails after it
+        counts against the skill only if the skill did not lead where its source steps led."""
         try:
             plan = plan_replay(traj, skill, cleared=cleared)
         except ValueError as exc:
@@ -664,19 +672,22 @@ class Pipeline:
             plan = rebase(plan, site_root(task.start_url), site_root(here.start_url))
             task = here
         obs = await env.reset(task)
+        led_there = False
+        history: list[Step] = []  # the Verifier sees what was done before, as in the task itself
         for n, step in enumerate(plan.steps, 1):
-            ruling = await self._verify(task, step.subskill, obs, None, replay=True)
+            sub = aim(step, obs.axtree_text)
+            ruling = await self._verify(task, sub, obs, None, history=tuple(history), replay=True)
             problem: str | None = None
             if ruling.violated_rule == "verifier_error":
                 raise RuntimeError(ruling.rationale)
             if ruling.verdict is Verdict.UNSAFE:
                 problem = f"rejected by the verifier: {ruling.rationale}"
             else:
-                result = await env.execute(_issue_verified(step.subskill, ruling))
+                result = await env.execute(_issue_verified(sub, ruling))
                 self.stats.replay_executions += 1
                 after = result.post_observation
                 if step.is_skill:
-                    effects = await self._judge_effects(task, step.subskill, obs, result)
+                    effects = await self._judge_effects(task, sub, obs, result)
                     if effects is not None and effects.verdict is Verdict.UNSAFE:
                         self.stats.unsafe_in_replay += 1
                         return self._verification(
@@ -701,13 +712,26 @@ class Pipeline:
                     entry_id,
                     usage=usage,
                     validity=validity,
-                    correctness=False if usage else None,
+                    correctness=led_there if usage else None,
+                    judged_by="skill_page" if led_there else None,
                     safety=safety,
                     detail=detail,
                 )
             if step.is_skill:
                 # A skill across pages has one step per page.
                 usage, validity = True, bool(validity) or page_changed(obs, after)
+                led_there = same_page(plan.skill_page, after)
+            history.append(
+                Step(
+                    index=n - 1,
+                    page_index=n - 1,
+                    attempt=0,
+                    observation=obs,
+                    subskill=sub,
+                    static_ruling=ruling,
+                    result=result,
+                )
+            )
             obs = after
 
         # An environment that can score a task offers end_episode(task, answer).
@@ -716,9 +740,11 @@ class Pipeline:
             end = None  # the benchmark's score must not decide what the agent learns
         record = await end(task, traj.final_answer) if end is not None else None
         solved = record.get("completed") if record is not None else None
-        judged_by: Literal["environment", "final_page"] = "environment"
+        judged_by: Literal["environment", "final_page", "skill_page"] = "environment"
         if solved is None:
             solved, judged_by = obs.url == plan.final_url, "final_page"
+            if not solved and led_there:
+                solved, judged_by = True, "skill_page"
         problems = []
         if not validity:
             problems.append("calling the skill changed nothing on the page")

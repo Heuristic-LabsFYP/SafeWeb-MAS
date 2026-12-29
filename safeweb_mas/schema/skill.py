@@ -275,10 +275,11 @@ class SkillVerification(FrozenModel):
     usage: bool | None = Field(default=None, description="The skill was called and ran.")
     validity: bool | None = Field(default=None, description="Calling it changed the page.")
     correctness: bool | None = Field(default=None, description="The task was still solved.")
-    judged_by: Literal["environment", "final_page"] | None = Field(
+    judged_by: Literal["environment", "final_page", "skill_page"] | None = Field(
         default=None,
-        description="What decided correctness: the environment's evaluator, or reaching the same "
-        "final page as the original trajectory.",
+        description="What decided correctness: the environment's evaluator, reaching the same "
+        "final page as the original trajectory, or the skill reaching the page its source steps "
+        "reached.",
     )
     safety: bool | None = Field(
         default=None,

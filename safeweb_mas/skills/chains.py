@@ -201,10 +201,17 @@ def _ends_nowhere(page: Sequence[CleanStep]) -> bool:
     return call.primitive == "click" and role in ("textbox", "searchbox", "combobox")
 
 
+def _closes(step: CleanStep) -> bool:
+    """The step only closes what is open."""
+    return all(c.primitive == "press_key" and c.args.get("key") == "Escape" for c in step.calls)
+
+
 def _opens_unused(page: Sequence[CleanStep], clean: CleanTrajectory) -> bool:
-    """The task ended with a click that only opened a list or a field: nothing was done there."""
+    """The last click only opened a list or a field, and nothing was done there: the task ended, or
+    the list was closed again."""
     last = page[-1]
-    if last is not clean.steps[-1] or last.calls[-1].primitive != "click":
+    later = next((s for s in clean.steps if s.index > last.index), None)
+    if last.calls[-1].primitive != "click" or not (later is None or _closes(later)):
         return False
     result = next(s.result for s in clean.source.steps if s.index == last.index)
     if result is None or page_of(result.post_observation.url) != page_of(last.url):

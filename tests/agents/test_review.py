@@ -89,3 +89,31 @@ def test_an_empty_search_is_turned_down_without_asking_the_model():
 def test_every_part_has_to_be_met():
     yes, no = Part(part="a", shown="x", met=True), Part(part="b", shown="", met=False)
     assert Review(parts=[yes]).done and not Review(parts=[yes, no]).done
+
+
+def saved(tree):
+    """The agent typed a value and pressed the button; the page kept its address."""
+    calls = ("type", {"bid": "7", "text": "Resting"}), ("click", {"bid": "9"})
+    return inp(observation=page(tree=tree), history=(done_step(0, *calls, url=ISSUES),))
+
+
+def test_the_review_and_not_the_checklist_decides_on_a_finish():
+    plan = {"items": ["The settings page is open", "The status is saved"], "only_asks": False}
+    a, client = agent(plan, FINISH, verdict(True), checklist=True, review_finish=True)
+    assert go(a, saved("[1] link 'Byte Blaze Resting'")).finish
+    assert len(client.wire.requests) == 3  # the plan, one finish, one review
+    told = client.wire.requests[1]["messages"][0]["content"]
+    assert 'reply "finish" at once' in told and "while an item is open" not in told
+
+
+def test_the_reviewer_is_told_what_the_last_screen_does_not_show():
+    a, client = agent(FINISH, verdict(False), CLICK, review_finish=True)
+    assert go(a, saved("[9] link 'Byte Blaze'")).subskill is not None
+    assert 'does not show them: "Resting"' in client.wire.requests[1]["messages"][1]["content"]
+
+
+def test_a_form_that_still_holds_the_text_is_not_reviewed_yet():
+    a, client = agent(FINISH, CLICK, review_finish=True)
+    out = go(a, saved("[7] textbox 'Status' value='Resting'\n[9] button 'Save'"))
+    assert out.subskill.primitive_names == ("click",)
+    assert "may not have been submitted" in client.wire.requests[1]["messages"][-1]["content"]

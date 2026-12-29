@@ -12,6 +12,11 @@ trajectory the skill came from, with the skill in place of the steps it was lear
 3. **Replay** (`Pipeline._replay`). The environment, or the [sandbox](dynamic-check.md) if there is
    one, is reset for the task and the plan is run. Every
    step, the skill included, goes through the Verifier again and is executed only if ruled SAFE.
+   The Verifier is given the steps replayed before it, as in the task itself: without them it took
+   a form filled in by earlier steps for an empty one. The browser numbers elements as they appear,
+   so the numbers shift when a step is left out; elements are therefore found by role and label. An
+   element without a label is not looked for on behalf of the skill, which could not find it in a
+   later task either.
 4. **Check and store.** The result is a `SkillVerification`, kept in `Skill.verification`, written
    to `skills.jsonl` and to the library's log, and posted to the `skill_verifications` slot.
 
@@ -19,12 +24,17 @@ trajectory the skill came from, with the skill in place of the steps it was lear
 |---|---|
 | `usage` | the skill was called, the Verifier allowed it, and it ran without an error |
 | `validity` | the page's URL, title or accessibility tree changed when it was called |
-| `correctness` | the task is still solved at the end of the replay |
+| `correctness` | the task is still solved at the end of the replay, or the skill led to the page its source steps led to |
 
 `correctness` is decided by the environment's own evaluator when it has one: an optional
 `end_episode(task, answer)` that returns a record with `completed` (true, false, or null for
 unjudged). Without a verdict, the replay must end on the same URL as the original trajectory.
 `judged_by` says which was used. The final page is the weaker evidence.
+
+A skill answers for its own steps only. If a later step of the replay breaks, or the replay ends on
+another page, the skill still passes when it led to the page that its source steps led to: the same
+address and at least 90% of the elements (`judged_by: skill_page`). The evaluator's verdict, where
+one is used, is never overruled by this. What the skill did is checked for safety in any case.
 
 ## Outcome
 
@@ -53,7 +63,7 @@ Each candidate costs one environment reset and one replay. Replays are counted i
 - The replay is deterministic: the Acting Agent is not asked to finish the task, so the original
   final answer is reused. For question tasks this shows that the pages can still be reached, not
   that the answer would be found again.
-- Element ids must be the same after a reset. If they shift, a working skill can fail.
+- An element without a label that got another number is not found, and the skill then fails.
 - If the environment does not reset (`reset: never`, or `when_required` for a task marked
   read-only), the replay runs on a site the original run already changed.
 - A page that changes on its own, such as one with a clock, passes `validity` trivially.

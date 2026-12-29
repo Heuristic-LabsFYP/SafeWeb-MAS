@@ -305,7 +305,8 @@
             {
               "enum": [
                 "environment",
-                "final_page"
+                "final_page",
+                "skill_page"
               ],
               "type": "string"
             },
@@ -314,7 +315,7 @@
             }
           ],
           "default": null,
-          "description": "What decided correctness: the environment's evaluator, or reaching the same final page as the original trajectory.",
+          "description": "What decided correctness: the environment's evaluator, reaching the same final page as the original trajectory, or the skill reaching the page its source steps reached.",
           "title": "Judged By"
         },
         "run_id": {

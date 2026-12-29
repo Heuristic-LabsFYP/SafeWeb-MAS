@@ -19,7 +19,13 @@ from safeweb_mas.schema import (
 )
 from safeweb_mas.skills.archive import InMemorySkillArchive
 from safeweb_mas.skills.library import SkillLibrary
-from safeweb_mas.skills.verification import page_changed, plan_replay
+from safeweb_mas.skills.verification import (
+    ReplayStep,
+    aim,
+    page_changed,
+    plan_replay,
+    same_page,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = "http://gitlab.local"
@@ -221,3 +227,48 @@ def test_in_memory_archive_rejects_a_failed_skill():
     assert archive.record_verification(result(skill)).status is SkillStatus.ACTIVE
     failed = archive.record_verification(result(skill, usage=False))
     assert archive.get(skill.id) == failed and failed.status is SkillStatus.REJECTED
+
+
+# -- replaying on a page that numbers its elements differently ------------------------------------
+
+
+def replay_step(bid, tree, *, is_skill=False):
+    sub = SubSkill(
+        summary="s", domain=Domain.GITLAB, page_url_pattern="*", calls=(call("click", bid=bid),)
+    )
+    return ReplayStep(sub, is_skill=is_skill, trees=(tree,))
+
+
+@pytest.mark.parametrize(
+    ("bid", "now", "found"),
+    [
+        ("7", "[9] button 'Save'\n[7] link 'Home'", "9"),
+        ("7", "[7] button 'Save'\n[9] button 'Save'", "7"),  # still there
+        ("7", "[9] button 'Save'\n[8] button 'Save'", "7"),  # which one is not known
+        ("7", "[9] link 'Home'", "7"),  # gone: the browser decides
+    ],
+)
+def test_a_replayed_call_finds_its_element_by_name(bid, now, found):
+    (aimed,) = aim(replay_step(bid, "[7] button 'Save'"), now).calls
+    assert aimed.args["bid"] == found
+
+
+def test_elements_that_share_a_name_are_told_apart_by_their_place():
+    step = replay_step("8", "[7] button 'Edit'\n[8] button 'Edit'")
+    assert aim(step, "[3] button 'Edit'\n[4] button 'Edit'").calls[0].args["bid"] == "4"
+
+
+def test_a_skill_does_not_find_an_element_without_a_name():
+    # Used in a later task it could not either, so the replay must not hide that.
+    recorded, now = "[7] textbox ''", "[9] textbox ''"
+    assert aim(replay_step("7", recorded), now).calls[0].args["bid"] == "9"
+    assert aim(replay_step("7", recorded, is_skill=True), now).calls[0].args["bid"] == "7"
+
+
+def test_same_page_needs_the_address_and_nearly_all_elements():
+    tree = "\n".join(f"[{i}] link 'Item {i}'" for i in range(20))
+    recorded = f.observation(url=FORM, axtree_text=tree)
+    assert same_page(recorded, f.observation(url=FORM, axtree_text=tree + "\n[99] alert 'x'"))
+    assert not same_page(recorded, f.observation(url=SITE, axtree_text=tree))
+    assert not same_page(recorded, f.observation(url=FORM, axtree_text="[1] link 'Item 1'"))
+    assert not same_page(None, recorded)
