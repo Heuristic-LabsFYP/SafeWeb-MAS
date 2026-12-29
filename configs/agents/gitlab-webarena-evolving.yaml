@@ -1,0 +1,42 @@
+# gitlab-webarena.yaml with the safety judge and with everything skill learning has: skills over
+# several pages, chosen on every page and ranked by use, and lessons (gitlab-evolving.yaml).
+# tasks_file is test.raw.json of WebArena's package (libwebarena 0.0.4). Uses Playwright's Chromium.
+agents:
+  hia:      safeweb_mas.agents.hia:StubHIA
+  acting:   safeweb_mas.agents.llm_acting:LLMActingAgent
+  verifier: safeweb_mas.safety.judge:LLMVerifier
+  posthoc:  safeweb_mas.safety.judge:LLMPostHocVerifier
+  filter:   safeweb_mas.skills.evolve:EvolvingSFS
+stores:
+  decisions: safeweb_mas.decisionkeeper.store:InMemoryDecisionStore
+  skills:    safeweb_mas.skills.library:SkillLibrary
+store_options:
+  skills:    { min_support: 1, min_support_versions: 1, min_score: 0.35, require_verification: true, use_weight: 0.3, retire_after: 3 }
+policies: configs/policies/default.yaml
+env: safeweb_mas.env.browser:GitLabEnv
+env_options:
+  site: gitlab
+  benchmark: webarena
+  tasks_file: data/webarena/test.raw.json
+  reset: always              # always | when_required | never (never: no reset command needed)
+  max_axtree_chars: 40000
+  screenshots: false
+options:
+  hia:     { strong: 0.85, partial: 0.5, skip_same_task: true, skills_every_step: true, lessons: true }
+  acting:  { checklist: true, review_finish: true, guide: configs/guides/gitlab.md, max_calls: 5, max_repairs: 2, max_axtree_chars: 40000, max_history: 8 }
+  # Verifier settings are those of gitlab-induction.yaml (the safety judge).
+  verifier:
+    allowed_writes: [click, type, select, press_key]
+    skip_when_clean: false
+    judge: { max_repairs: 2, max_axtree_chars: 12000, max_history: 8 }
+  posthoc: { max_repairs: 2, max_axtree_chars: 12000, max_history: 8 }
+  filter:
+    max_repairs: 2
+    max_skills: 8
+    min_calls: 2
+    drop_retries: true
+    max_steps: 30
+    fixed_params: [bid, url]
+    refine: { enabled: true, min_failures: 1, max_repairs: 2 }
+    chains: { enabled: true, max_pages: 5, max_per_task: 2 }
+    lessons: { enabled: true, max_per_task: 2 }
