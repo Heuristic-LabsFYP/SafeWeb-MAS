@@ -49,7 +49,7 @@ options:
     max_repairs: 2                 # induction options as before
     refine: { enabled: true, min_failures: 1, max_repairs: 2 }
 store_options:
-  skills: { min_support: 2, min_support_versions: 1, require_verification: true }
+  skills: { min_support: 1, min_support_versions: 1, require_verification: true }
 ```
 
 `configs/agents/llm-induction.yaml` uses these settings. Refinement is off unless

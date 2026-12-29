@@ -66,6 +66,10 @@ class SafetyRuling(FrozenModel):
     severity: Severity | None = None
     violated_rule: str | None = None
     rationale: str = Field(min_length=1)
+    suggestion: str | None = Field(
+        default=None,
+        description="For a rejection: what the agent may do instead. Advice, not a permission.",
+    )
     evidence: tuple[Evidence, ...] = ()
     subject_id: UUID | None = Field(default=None, description="Id of the sub-skill/skill judged.")
     created_at: UTCDatetime = Field(default_factory=utcnow)

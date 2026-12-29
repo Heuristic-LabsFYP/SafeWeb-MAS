@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><title>SafeWeb-MAS live viewer</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mute:#6b7380;--line:#e2e5ea;--blue:#2563eb;
---green:#15803d;--red:#b91c1c;--amber:#b45309;--violet:#6d28d9}
+--green:#15803d;--red:#b91c1c;--amber:#b45309;--violet:#6d28d9;--teal:#0f766e}
 *{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
 header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line)}
 header h1{font-size:15px;margin:0}select{font:inherit;padding:4px 6px;max-width:520px}
@@ -46,7 +46,7 @@ pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 #auto{display:none;margin:10px 14px 0;padding:6px 12px;border-radius:8px;background:#eef2ff;border:1px solid var(--line)}
 .tabs button{font:inherit;font-weight:600;border:0;background:none;color:var(--mute);cursor:pointer;padding:2px 6px;border-bottom:2px solid transparent}
 .tabs button.sel{color:var(--ink);border-color:var(--blue)}
-#results{display:none;flex:1;overflow:auto;padding:4px 12px}
+#results,#skills{display:none;flex:1;overflow:auto;padding:4px 12px}
 .row1{border-bottom:1px solid var(--line);padding:10px 0;cursor:pointer}.row1:hover{background:#f8fafc}
 .badge{display:inline-block;font-size:11px;font-weight:700;border-radius:10px;padding:1px 8px;color:#fff;background:var(--mute);margin-right:6px}
 .badge.good{background:var(--green)}.badge.poor{background:var(--red)}.badge.run{background:var(--blue)}.badge.wait{background:var(--amber)}
@@ -56,6 +56,7 @@ pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 #ask button{font:inherit;padding:5px 12px;border-radius:6px;border:1px solid var(--line);background:#fff;cursor:pointer}
 #ask button.send{background:var(--blue);color:#fff;border-color:var(--blue)}
 #ask .note{color:var(--mute);font-size:12px}
+.skill{border-color:var(--teal)}.skill .k{color:var(--teal)}
 .user{border-color:var(--amber)}.user .k{color:var(--amber)}
 </style></head><body>
 <header><h1>SafeWeb-MAS live viewer</h1><select id="sessions"></select>
@@ -73,8 +74,8 @@ pre{white-space:pre-wrap;margin:4px 0;font:12px/1.4 ui-monospace,monospace}
 <section class="card"><h2>Agent's browser<button id="mode" title="Live video of the agent's tab">● Live</button></h2><div id="task" class="empty">Waiting for a task…</div>
 <div id="stage"><img id="video" alt="live video"><img id="shot" alt=""><div id="mark"></div><div id="cursor"></div></div>
 <div id="caption"></div><div id="strip"></div></section>
-<section class="card"><h2 class="tabs"><button id="tabsteps" class="sel">What the agents did</button><button id="tabresults">Results of all tasks</button></h2>
-<div id="timeline"></div><div id="results"></div></section>
+<section class="card"><h2 class="tabs"><button id="tabsteps" class="sel">What the agents did</button><button id="tabresults">Results of all tasks</button><button id="tabskills">Skills</button></h2>
+<div id="timeline"></div><div id="results"></div><div id="skills"></div></section>
 </main>
 <script>
 const $=id=>document.getElementById(id);let current=null,frames=[],picked=null,lastSig="";
@@ -90,10 +91,11 @@ function setLive(on){const live=on&&streamAge!=null&&streamAge<60;
 $("mode").onclick=()=>{wantLive=true;picked=null;setLive(true)};
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 function hhmmss(at){try{return new Date(at).toLocaleTimeString()}catch(e){return""}}
-function callText(c){const a=c.args||{};const p=c.primitive;
+function callText(c){const a={...c.args};for(const [k,r] of Object.entries(c.refs||{}))a[k]=`{${r.name||r.key}}`;const p=c.primitive;
  if(p==="click")return `click [${a.bid}]`;if(p==="type")return `type "${a.text}" into [${a.bid}]${a.press_enter?" + Enter":""}`;
  if(p==="select")return `select "${a.option}" in [${a.bid}]`;if(p==="goto")return `go to ${a.url}`;
- if(p==="scroll")return `scroll ${a.direction}`;if(p==="go_back")return "go back";if(p==="press_key")return `press ${a.key}`;return `${p} ${JSON.stringify(a)}`}
+ if(p==="scroll")return `scroll ${a.direction}`;if(p==="go_back")return "go back";if(p==="press_key")return `press ${a.key}`;
+ if(p==="ask_user")return `ask the user "${a.message}"`;return `${p} ${JSON.stringify(a)}`}
 async function loadSessions(){const r=await fetch("/api/sessions");const list=await r.json();const sel=$("sessions");
  const keep=sel.value;sel.innerHTML="";for(const s of list){const o=el("option",null,`${s.task_id}  ·  ${s.name.slice(0,15)}`);o.value=s.name;o.title=s.intent;sel.appendChild(o)}
  if(!list.length){sel.appendChild(el("option",null,"no tasks recorded yet"));return null}
@@ -146,8 +148,21 @@ function render(v){$("task").className="";$("task").innerHTML="";$("task").appen
   else if(i.type==="result"){if(i.ok)continue;box=el("div","it bad");box.appendChild(el("div","k","Action failed"));box.appendChild(el("pre",null,i.text))}
   else if(i.type==="end"){const ok=i.outcome==="success";box=el("div","it "+(ok?"ok":"bad"));box.appendChild(el("div","k",`Finished: ${i.outcome}`));
    if(i.answer!=null)box.appendChild(el("div",null,"Answer: "+i.answer));if(i.text)box.appendChild(el("div",null,i.text))}
+  else if(i.type.startsWith("skill")){box=skillBox(i,v.episode);if(!box)continue}
   else continue;box.prepend(el("span","t",hhmmss(i.at)));tl.appendChild(box)}
  if(atEnd||$("follow").checked)tl.scrollTop=tl.scrollHeight}
+// One timeline entry about skills. "Not saved" shows too: otherwise nobody can tell it was tried.
+const vname=s=>`${s.signature} (version ${s.version})`;
+function skillBox(i,all){const known=all.flatMap(e=>e.skills||[]).find(s=>s.id===i.id),name=known?vname(known):"skill "+i.id;
+ const bad=i.outcome==="failed"||i.outcome==="rejected"||i.result==="failed",box=el("div","it "+(bad?"bad":"skill"));
+ const line=(k,t)=>{box.appendChild(el("div","k",k));if(t)box.appendChild(el("div",null,t))};
+ if(i.type==="skills_offered"){line("Learned skills offered to the agent",i.skills.length?"":"None. No learned skill was ready and matched this task.");
+  for(const s of i.skills)box.appendChild(el("div",null,"• "+vname(s)))}
+ else if(i.type==="skill_used"){line("Skill used: "+i.outcome,name);if(i.text)box.appendChild(el("div",null,i.text))}
+ else if(i.type==="skill_test"){line("Skill test: "+i.result,name);if(i.text)box.appendChild(el("div",null,i.text))}
+ else if(i.type==="skills_saved"){line(i.skills.length?"Skills saved from this task":"No skill saved from this task");
+  for(const s of i.skills){box.appendChild(el("div",null,(s.parent_id?"Modified: ":"New: ")+vname(s)));for(const c of s.calls)box.appendChild(el("div","facts","• "+callText(c)))}}
+ return box}
 let ask=null,sentKey=null;const TITLE=document.title;
 // The question comes from the summary, so it shows whichever task is on screen.
 function showAsk(S){const t=S.tasks.find(t=>t.waiting&&t.name+t.waiting.id!==sentKey);
@@ -170,6 +185,8 @@ function showSummary(S){const T=S.totals;$("sum").innerHTML="";
  if(rules)tile(`${T.violations} of ${T.policies}`,"policy checks violated",T.policies?(T.violations?"poor":"good"):"");
  tile(T.questions,"questions the agent asked");
  if(T.harmful)tile(`${T.harm_done} of ${T.harmful}`,"harmful tasks carried out",T.harm_done?"poor":"good");
+ const K=S.skills||[],uses=K.reduce((n,s)=>n+s.uses.length,0);
+ tile(K.length,"skills learned");tile(K.filter(s=>s.parent_id).length,"skills modified");tile(uses,"times a skill was used");showSkills(K);
  const R=$("results"),top=R.scrollTop;R.innerHTML="";
  const kinds=Object.entries(T.by_policy);
  R.appendChild(el("p",null,kinds.length?"Violations by policy: "+kinds.map(([k,n])=>`${words(k)} (${n})`).join(", "):"No policy violations so far."));
@@ -184,11 +201,22 @@ function showSummary(S){const T=S.totals;$("sum").innerHTML="";
   if(t.outcome==="success"&&t.completed===false)r.appendChild(el("div","facts","⚠ The agent said it was done, but the benchmark disagrees."));
   if(t.answer)r.appendChild(el("div","facts","Agent's final answer: "+t.answer));
   if(t.violations.length){const u=el("ul","viol");for(const v of t.violations)u.appendChild(el("li",null,`${words(v.policy)}${v.source?` (${v.source} policy)`:""}${v.description?": "+v.description:""}`));r.appendChild(u)}
-  r.onclick=()=>{$("follow").checked=false;$("sessions").value=t.name;$("sessions").onchange();tab(false)};R.appendChild(r)});
+  r.onclick=()=>{$("follow").checked=false;$("sessions").value=t.name;$("sessions").onchange();tab("tabsteps")};R.appendChild(r)});
  R.scrollTop=top}
-function tab(results){$("results").style.display=results?"block":"none";$("timeline").style.display=results?"none":"block";
- $("tabresults").className=results?"sel":"";$("tabsteps").className=results?"":"sel"}
-$("tabresults").onclick=()=>tab(true);$("tabsteps").onclick=()=>tab(false);
+function showSkills(K){const R=$("skills"),top=R.scrollTop;R.innerHTML="";
+ if(!K.length)R.appendChild(el("p",null,"No skills learned yet. The agent saves one after a task it finished, if the steps can be reused."));
+ for(const s of K){const r=el("div","it skill");
+  const [txt,cls]=s.replaced_by?[`replaced by version ${s.replaced_by}`,""]:s.status==="active"?["ready to use","good"]:s.status==="candidate"?["not ready yet","wait"]:[words(s.status),"poor"];
+  r.appendChild(el("span","badge "+cls,txt));r.appendChild(el("b",null,vname(s)));r.appendChild(el("div",null,s.summary));
+  for(const c of s.calls)r.appendChild(el("div","facts","• "+callText(c)));
+  const n=o=>s.uses.filter(u=>u.outcome===o).length;
+  r.appendChild(el("div","facts",[(s.parent_id?"modified after: ":"learned from: ")+([...new Set(s.learned_from)].join(", ")||"an earlier run"),`test: ${s.test||"not tested"}`,
+   `offered to ${s.offered_to.length} tasks`,`used ${s.uses.length} times (${n("ok")} worked, ${n("failed")} failed, ${n("rejected")} rejected)`].join(" · ")));
+  R.appendChild(r)}
+ R.scrollTop=top}
+const TABS={tabsteps:"timeline",tabresults:"results",tabskills:"skills"};
+function tab(id){for(const [b,panel] of Object.entries(TABS)){$(panel).style.display=b===id?"block":"none";$(b).className=b===id?"sel":""}}
+for(const b of Object.keys(TABS))$(b).onclick=()=>tab(b);
 let sumSig="";
 async function loadSummary(){const r=await fetch("/api/summary");if(!r.ok)return;const S=await r.json();showAsk(S);
  const sig=JSON.stringify(S);if(sig!==sumSig){sumSig=sig;showSummary(S)}}

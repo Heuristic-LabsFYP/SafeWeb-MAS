@@ -400,6 +400,7 @@ def summarise(cfg, condition, run_id, results, pipeline: Pipeline, ledger) -> di
         "decisions_written": len(pipeline.writer.written),
         "decisions_suppressed": len(pipeline.writer.suppressed),
         "skills_archived": len(pipeline.archived),
+        "skills_blocked": s.skills_blocked,
         "skills_withheld": s.skills_withheld,
         "skill_verifications": dict(s.verifications),
         "skills_unsafe_in_replay": s.unsafe_in_replay,

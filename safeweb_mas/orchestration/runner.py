@@ -69,6 +69,37 @@ def _config_from_args(args: argparse.Namespace) -> ExperimentConfig:
     )
 
 
+def skills_command(args: argparse.Namespace) -> int:
+    """``safeweb skills``: what a skill library file holds, one skill per line."""
+    from safeweb_mas.skills.library import SkillLibrary
+
+    if not args.library.is_file():
+        print(f"no skill library at {args.library}", file=sys.stderr)
+        return 2
+    lib = SkillLibrary(args.library)
+    skills = sorted(lib.all(), key=lambda s: s.created_at)
+    for s in skills:
+        if s.status.value in ("rejected", "superseded") and not args.all:
+            continue
+        test = s.verification.status.value if s.verification else "untested"
+        print(
+            f"{s.id}  {s.status.value:<10} v{s.version}  test {test:<12} "
+            f"learned from {lib.support(s.id)} task(s)  used {lib.uses(s.id)}x "
+            f"({lib.uses(s.id, 'failed')} failed)  {s.signature}"
+        )
+        print(f"    {s.summary_key}")
+        if s.program is not None:
+            for c in s.program.calls:
+                what = f" on {c.target.role} {c.target.name!r}" if c.target else ""
+                print(f"    {c.primitive}{what}  [{s.program.page_url_pattern}]")
+        if lib.reason(s.id):
+            print(f"    status reason: {lib.reason(s.id)}")
+        for rid in s.related_dk_records:
+            print(f"    ruling {rid}")
+    print(f"{len(skills)} skill(s) in {args.library}")
+    return 0
+
+
 def decisions_command(args: argparse.Namespace) -> int:
     """``safeweb decisions``: inspect, revoke and correct rulings (issue #21)."""
     from safeweb_mas.decisionkeeper.revocation import correct, revoke
@@ -199,6 +230,11 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--host", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8090)
 
+    sk = sub.add_parser("skills", help="list the skills in a skill library file")
+    sk.add_argument(
+        "library", type=Path, help="the library's log, e.g. <output>/stores/*/skills.dat"
+    )
+    sk.add_argument("--all", action="store_true", help="also rejected and superseded skills")
     dk = sub.add_parser("decisions", help="list, revoke or correct stored rulings (SQLite store)")
     dsub = dk.add_subparsers(dest="action", required=True)
     dl = dsub.add_parser("list", help="list precedents, newest first")
@@ -229,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         print(report(asyncio.run(run_demo(args.out))))
         return 0
 
+    if args.command == "skills":
+        return skills_command(args)
     if args.command == "decisions":
         return decisions_command(args)
 

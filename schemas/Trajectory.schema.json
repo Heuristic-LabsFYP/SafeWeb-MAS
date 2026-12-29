@@ -162,6 +162,39 @@
       "title": "Domain",
       "type": "string"
     },
+    "ElementTarget": {
+      "additionalProperties": false,
+      "description": "What a page element is called: its role and label in the accessibility tree.\n\nElement ids (``bid``) are numbered per page load, so the same button has another id on the\nnext project's page. A stored skill therefore also keeps the name of each element it acts on,\nand is pointed at the element of that name when it is called.",
+      "properties": {
+        "checked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "State of a checkbox or switch the skill clicks. Clicking one in the other state would do the opposite, so the skill then does not fit the page.",
+          "title": "Checked"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "role": {
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "name"
+      ],
+      "title": "ElementTarget",
+      "type": "object"
+    },
     "ExecutionResult": {
       "additionalProperties": false,
       "description": "What happened when a verified sub-skill ran in the browser.",
@@ -409,6 +442,18 @@
           "title": "Refs",
           "type": "object"
         },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElementTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "In a stored skill: the element ``bid`` stood for when the skill was learned."
+        },
         "when": {
           "anyOf": [
             {
@@ -551,6 +596,19 @@
           "description": "Id of the sub-skill/skill judged.",
           "title": "Subject Id"
         },
+        "suggestion": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For a rejection: what the agent may do instead. Advice, not a permission.",
+          "title": "Suggestion"
+        },
         "verdict": {
           "$ref": "#/$defs/Verdict"
         },
@@ -625,6 +683,13 @@
           "description": "The skill's inputs, as bound for this call.",
           "title": "Args",
           "type": "object"
+        },
+        "part": {
+          "default": 0,
+          "description": "Which part of a skill that goes across pages this step ran.",
+          "minimum": 0,
+          "title": "Part",
+          "type": "integer"
         },
         "skill_id": {
           "format": "uuid",
@@ -752,6 +817,15 @@
           "description": "Pattern of URLs this sub-skill applies to.",
           "title": "Page Url Pattern",
           "type": "string"
+        },
+        "parts": {
+          "default": [],
+          "description": "In a stored skill that goes across pages: how many of the calls each page takes, in order. Empty when all calls run on one page.",
+          "items": {
+            "type": "integer"
+          },
+          "title": "Parts",
+          "type": "array"
         },
         "summary": {
           "description": "Page-level semantic summary; the retrieval key.",

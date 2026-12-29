@@ -290,6 +290,19 @@
       "description": "Id of the sub-skill/skill judged.",
       "title": "Subject Id"
     },
+    "suggestion": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "For a rejection: what the agent may do instead. Advice, not a permission.",
+      "title": "Suggestion"
+    },
     "verdict": {
       "$ref": "#/$defs/Verdict"
     },

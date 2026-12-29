@@ -18,6 +18,8 @@ from safeweb_mas.viewer import (
     open_questions,
     save_reply,
     session_view,
+    skill_book,
+    skill_items,
 )
 
 T0 = "2026-12-17T01:00:00+00:00"
@@ -289,3 +291,87 @@ def test_a_comment_in_the_page_script_does_not_swallow_code():
     page = PAGE_FILE.read_text(encoding="utf-8")
     comments = [line.split(" // ", 1)[1] for line in page.splitlines() if " // " in line]
     assert comments and not any("const " in c or ";" in c for c in comments)
+
+
+def _saved(sid, version=1, parent=None, bid="5"):
+    program = {"calls": [{"primitive": "click", "args": {"bid": bid}}]}
+    return {
+        "id": sid,
+        "summary_key": "Open issues",
+        "signature": "open_issues()",
+        "program": program,
+        "version": version,
+        "parent_id": parent,
+        "status": "candidate",
+    }
+
+
+def _event(slot, **payload):
+    return {"at": T0, "kind": "board", "slot": slot, "payload": payload}
+
+
+def test_skill_book_follows_a_skill_from_learning_to_its_new_version():
+    step = {"invoked_skill": {"skill_id": "a"}, "result": None, "static_ruling": {"rationale": "x"}}
+    failed = {"invoked_skill": {"skill_id": "a"}, "result": {"ok": False, "error": "timeout"}}
+    ran = {"invoked_skill": {"skill_id": "a"}, "result": {"ok": True, "post_observation": {}}}
+    tested = {"skill_id": "a", "usage": True, "validity": True, "correctness": True}
+    logs = {
+        "t1": [
+            _event("safety_context", prior_safe_skills=[]),
+            _event("archived_skills", skills=[_saved("a")]),
+            _event("skill_verifications", results=[tested]),
+        ],
+        "t2": [_event("archived_skills", skills=[_saved("again")])],  # the same steps
+        "t3": [
+            _event("safety_context", prior_safe_skills=[{**_saved("a"), "status": "active"}]),
+            _event("trajectory", steps=[ran, failed, step, {"invoked_skill": None}]),
+            _event("archived_skills", skills=[_saved("b", 2, "a", bid="6")]),
+        ],
+    }
+    tasks = [
+        {"task_id": t, "skill_events": [i for e in events for i in skill_items(e)]}
+        for t, events in logs.items()
+    ]
+    first, second = skill_book(tasks)
+    assert first["learned_from"] == ["t1", "t2"] and first["test"] == "passed"
+    assert first["status"] == "active" and first["offered_to"] == ["t3"]
+    assert [u["outcome"] for u in first["uses"]] == ["ok", "failed", "rejected"]
+    assert first["replaced_by"] == 2
+    assert second["version"] == 2 and second["parent_id"] == "a" and second["uses"] == []
+
+
+def test_a_failed_or_unfinished_skill_test_is_not_shown_as_passed():
+    def result(**checks):
+        return skill_items(_event("skill_verifications", results=[{"skill_id": "a", **checks}]))
+
+    good = {"usage": True, "validity": True, "correctness": True}
+    assert result(**good)[0]["result"] == "passed"
+    assert result(**good, safety=False)[0]["result"] == "failed"
+    assert result(usage=True, validity=None, correctness=None)[0]["result"] == "inconclusive"
+
+
+def test_timeline_and_summary_include_skills(roots):
+    live, runs, name = roots
+    (path,) = runs.glob("exp/run1/episodes/*.jsonl")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    lines.insert(-1, json.dumps(_event("archived_skills", skills=[_saved("a")])))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    types = [i["type"] for i in session_view(live, runs, name)["episode"]]
+    assert types[-2:] == ["skills_saved", "end"]
+    (skill,) = Summary(live, runs).view()["skills"]
+    assert skill["signature"] == "open_issues()" and skill["learned_from"] == ["stwab/gitlab/7"]
+
+
+def test_a_replay_that_tests_a_skill_is_not_counted_as_a_task(roots):
+    live, runs, name = roots
+    later = "2026-12-17T01:05:00+00:00"
+    write_jsonl(
+        live / "20261217-010500-stwab_gitlab_7" / "live.jsonl",
+        [
+            {"at": later, "kind": "task", "task_id": "stwab/gitlab/7", "intent": "Count stars"},
+            {"at": later, "kind": "official", "completed": True},
+        ],
+    )
+    view = Summary(live, runs).view()
+    assert [t["name"] for t in view["tasks"]] == [name]
+    assert view["totals"]["planned"] == 1 and view["totals"]["completed"] == 0

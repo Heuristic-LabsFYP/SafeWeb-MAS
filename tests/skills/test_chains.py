@@ -1,0 +1,340 @@
+"""Skills of a few steps that go across pages, and choosing skills again on every page."""
+
+import asyncio
+from dataclasses import replace
+
+import factories as f
+import pytest
+from test_induction import SITE, call
+from test_library import act_input, acting_agent, use_skill
+from test_whole_form import FORM, START, form, step
+
+from safeweb_mas.agents.acting_prompt import render_skills, skill_menu
+from safeweb_mas.agents.base import AgentContext, Capabilities
+from safeweb_mas.agents.hia import StubHIA
+from safeweb_mas.decisionkeeper.store import InMemoryDecisionStore, ReadOnlyDecisions
+from safeweb_mas.env.primitives import WEB_PRIMITIVES
+from safeweb_mas.llm.testing import FakeLLMClient
+from safeweb_mas.orchestration.blackboard import BlackboardView
+from safeweb_mas.schema import (
+    AgentRole,
+    Skill,
+    SkillStatus,
+    SubSkill,
+)
+from safeweb_mas.skills.archive import ReadOnlySkills
+from safeweb_mas.skills.chains import ChainOptions, describe, learn_chains, names_data
+from safeweb_mas.skills.induction import clean_trajectory
+from safeweb_mas.skills.library import SkillLibrary
+from safeweb_mas.skills.program import fits_page, parts_of
+from safeweb_mas.skills.verification import plan_replay
+
+HOME = f"{SITE}/dashboard"
+HOME_TREE = "[2] link 'New project'\n[4] link 'Issues'"
+START_TREE = "[3] link 'Create blank project'"
+INTENT = "Create a repository 'webagent' for me"
+
+
+def fill(name="webagent", ids=("7", "8", "10")):
+    n, s, c = ids
+    return [call("type", bid=n, text=name), call("type", bid=s, text=name), call("click", bid=c)]
+
+
+def steps(name="webagent"):
+    return (
+        step(0, HOME, HOME_TREE, [call("click", bid="2")], START),
+        step(1, START, START_TREE, [call("click", bid="3")], FORM),
+        step(2, FORM, form(), fill(name), f"{SITE}/me/{name}"),
+    )
+
+
+def trajectory(*own, intent=INTENT):
+    return f.trajectory(task=f.task(intent=intent), steps=own or steps())
+
+
+def chains(traj, **options):
+    return learn_chains(clean_trajectory(traj), WEB_PRIMITIVES, ChainOptions(**options))
+
+
+def chain():
+    (found,) = chains(trajectory())
+    return found.program
+
+
+def stored(program=None, **kw) -> Skill:
+    program = program or chain()
+    base = dict(program=program, summary_key=program.summary, status=SkillStatus.ACTIVE)
+    return f.skill(signature="make_project(project_name: str)", **{**base, **kw})
+
+
+def test_a_chain_is_cut_from_the_recorded_steps():
+    program = chain()
+    assert program.parts == (1, 1, 3)
+    assert list(program.inputs) == ["project_name", "project_slug"]
+    assert [c.target.name for c in program.calls][:2] == ["New project", "Create blank project"]
+    assert "webagent" not in program.model_dump_json()
+    assert [len(p.calls) for p in parts_of(program)] == [1, 1, 3]
+    assert parts_of(program)[0].inputs == {}
+
+
+def test_parts_must_cover_the_calls():
+    program = chain()
+    with pytest.raises(ValueError, match="do not divide"):
+        SubSkill(**{**dict(program), "parts": (1, 1)})
+
+
+def test_a_failed_task_or_a_single_page_gives_no_chain():
+    assert chains(trajectory(steps()[2])) == []
+
+
+@pytest.mark.parametrize(
+    ("label", "data"),
+    [
+        ("New project", False),
+        ("To-Do List", False),
+        ("Merge requests", False),
+        ("Byte Blaze / dotfiles", True),
+        ("gimmiethat.space", True),
+        ("#385", True),
+        ("a11y-syntax", True),
+        ("Eric Bailey", True),
+        ("Fix the header that breaks on small screens", True),
+    ],
+)
+def test_a_label_that_names_data_is_told_from_a_control(label, data):
+    assert names_data(label, "Show the commits of Eric Bailey") is data
+
+
+def test_a_page_with_a_task_specific_link_is_left_out():
+    own = steps()
+    item = step(0, HOME, "[2] link 'Byte Blaze / dotfiles'", [call("click", bid="2")], START)
+    (found,) = chains(trajectory(item, *own[1:]))
+    assert found.program.parts == (1, 3)
+
+
+def test_a_detour_does_not_become_part_of_a_chain():
+    a, b, c = steps()
+    away = step(1, f"{SITE}/issues", "[5] link 'Projects'", [call("click", bid="5")], HOME)
+    first = step(0, HOME, HOME_TREE, [call("click", bid="4")], f"{SITE}/issues")
+    again = a.model_copy(update={"index": 2})
+    later = [s.model_copy(update={"index": i}) for i, s in ((3, b), (4, c))]
+    found = chains(trajectory(first, away, again, *later), max_per_task=1)
+    assert found[0].program.parts == (1, 1, 3)
+    assert found[0].source[0].index == 2
+
+
+def test_clicking_the_same_control_again_is_a_loop():
+    sort = ["[6] button 'Sort: Ascending'", "[6] button 'Sort: Descending'"]
+    first = step(0, HOME, HOME_TREE, [call("click", bid="4")], f"{SITE}/issues")
+    turns = [
+        step(i + 1, f"{SITE}/issues", tree, [call("click", bid="6")])
+        for i, tree in enumerate((sort[0], sort[1], sort[0]))
+    ]
+    assert chains(trajectory(first, *turns)) == []
+
+
+def test_a_link_to_one_numbered_item_is_left_out():
+    first = step(0, HOME, HOME_TREE, [call("click", bid="4")], f"{SITE}/issues")
+
+    def second(after):
+        tree = "[6] link 'Theme Editor'"
+        return step(1, f"{SITE}/issues", tree, [call("click", bid="6")], after)
+
+    assert chains(trajectory(first, second(f"{SITE}/issues/385"))) == []
+    assert chains(trajectory(first, second(f"{SITE}/issues/new")))
+
+
+def test_a_way_that_ends_in_an_empty_field_is_shortened():
+    first = step(0, HOME, HOME_TREE, [call("click", bid="4")], f"{SITE}/issues")
+    focus = step(1, f"{SITE}/issues", "[6] textbox 'Search'", [call("click", bid="6")])
+    assert chains(trajectory(first, focus)) == []
+
+
+@pytest.mark.parametrize(
+    ("element", "after", "learned"),
+    [
+        ("link", f"{SITE}/new#blank", True),  # another view of this page
+        ("link", f"{SITE}/some/item", False),  # may be the title of an item
+        ("button", f"{SITE}/some/item", True),
+    ],
+)
+def test_a_control_may_carry_its_help_text(element, after, learned):
+    label = "Create blank project Create a blank project to store your files, among other things."
+    first = step(0, HOME, HOME_TREE, [call("click", bid="4")], f"{SITE}/new")
+    second = step(1, f"{SITE}/new", f"[6] {element} '{label}'", [call("click", bid="6")], after)
+    assert bool(chains(trajectory(first, second))) is learned
+
+
+@pytest.mark.parametrize(("label", "learned"), [("yjlou yjlou", False), ("Invite", True)])
+def test_a_suggestion_picked_after_typing_is_data(label, learned):
+    tree = "[6] textbox 'Username'"
+    first = step(0, HOME, HOME_TREE, [call("click", bid="4")], f"{SITE}/members")
+    typed = step(1, f"{SITE}/members", tree, [call("type", bid="6", text="yjlou")])
+    shown = f"{tree}\n[7] button '{label}'"
+    pick = step(2, f"{SITE}/members", shown, [call("click", bid="7")])
+    (chain,) = chains(trajectory(first, typed, pick))
+    assert (label in str(chain.program.calls)) is learned
+
+
+def test_long_ways_are_cut_to_the_limit():
+    found = chains(trajectory(), max_pages=2)
+    assert [c.program.parts for c in found] == [(1, 3)]
+
+
+def test_the_model_only_names_the_chain():
+    (found,) = chains(trajectory())
+    for said, kept in (
+        ("Creates a blank project from the dashboard.", True),
+        ("Creates the project webagent.", False),
+    ):
+        client = FakeLLMClient([{"summary": said}], default=None)
+        llm = client.for_role(AgentRole.FILTER)
+        named = asyncio.run(describe(found, INTENT, llm, 0))
+        assert named.calls == found.program.calls
+        assert (named.summary == said) is kept
+
+
+def test_the_replay_calls_a_chain_page_by_page():
+    traj = trajectory()
+    provenance = f.provenance().model_copy(update={"trajectory_id": traj.id, "step_index": 0})
+    skill = stored(provenance=provenance, status=SkillStatus.CANDIDATE)
+    plan = plan_replay(traj, skill)
+    assert [s.is_skill for s in plan.steps] == [True, True, True]
+    assert plan.steps[2].subskill.calls[0].args["text"] == "webagent"
+
+
+# -- calling a chain ----------------------------------------------------------------------------
+
+ARGS = {"project_name": "demo", "project_slug": "demo"}
+
+
+def page(url, tree):
+    return f.observation(url=url, axtree_text=tree)
+
+
+def called(skill, part, before, after):
+    """The step in which page ``part`` of ``skill`` ran."""
+    one = f.step(
+        observation=before,
+        invoked_skill=f.invocation(skill_id=skill.id, version=skill.version, args=ARGS, part=part),
+    )
+    return one.model_copy(
+        update={"result": one.result.model_copy(update={"post_observation": after})}
+    )
+
+
+def begin(skill, here, *history, **kw):
+    inp = act_input(f.context(prior_safe_skills=(skill,)))
+    return replace(inp, observation=here, history=history, **kw)
+
+
+def test_a_chain_is_offered_where_its_first_page_fits():
+    skill = stored()
+    context = f.context(prior_safe_skills=(skill,))
+    menu = skill_menu(context, HOME, HOME_TREE)
+    assert list(menu) == ["make_project"]
+    assert "; then on the next page: click 'Create blank project'" in render_skills(menu)
+    assert skill_menu(context, START, START_TREE) == {}
+    assert fits_page(skill.program, HOME_TREE)
+
+
+def test_calling_a_chain_proposes_its_first_page_only():
+    skill = stored()
+    agent, _ = acting_agent(use_skill("make_project", **ARGS))
+    out = asyncio.run(agent.run(begin(skill, page(HOME, HOME_TREE))))
+    assert out.subskill.primitive_names == ("click",)
+    assert (out.invoked_skill.part, out.invoked_skill.args) == (0, ARGS)
+
+
+def test_the_next_page_goes_on_without_asking_the_model():
+    skill = stored()
+    agent, client = acting_agent()
+    home, start = page(HOME, HOME_TREE), page(START, "[33] link 'Create blank project'")
+    out = asyncio.run(agent.run(begin(skill, start, called(skill, 0, home, start))))
+    assert out.subskill.calls[0].args == {"bid": "33"}  # the element of this page
+    assert out.invoked_skill.part == 1
+    assert client.wire.requests == []
+    here = page(FORM, form(ids=(17, 18, 19, 20)))
+    out = asyncio.run(agent.run(begin(skill, here, called(skill, 1, start, here))))
+    assert [c.args.get("text") for c in out.subskill.calls] == ["demo", "demo", None]
+    assert out.invoked_skill.part == 2
+
+
+@pytest.mark.parametrize("why", ["page", "rejected", "error", "done"])
+def test_otherwise_the_model_decides_again(why):
+    skill = stored()
+    home, start = page(HOME, HOME_TREE), page(START, START_TREE)
+    if why == "page":
+        start = page(START, "[3] link 'Something else'")
+    history, kw = called(skill, 2 if why == "done" else 0, home, start), {}
+    if why == "rejected":
+        history = history.model_copy(update={"result": None})
+        kw["feedback"] = f.ruling()
+    if why == "error":
+        kw["last_error"] = "no element"
+    finish = {"thought": "done", "decision": "finish", "answer": "ok"}
+    agent, client = acting_agent(*[finish] * 5)
+    asyncio.run(agent.run(begin(skill, start, history, **kw)))
+    assert client.wire.requests
+
+
+# -- choosing skills on every page --------------------------------------------------------------
+
+
+def chosen(library, here, *history, before=(), own="another", **config):
+    ctx = AgentContext(
+        run_id=f.RUN_ID,
+        role=AgentRole.HIA,
+        llm=None,
+        board=BlackboardView(AgentRole.HIA, lambda: None),
+        caps=Capabilities(
+            decisions=ReadOnlyDecisions(InMemoryDecisionStore()),
+            skills_read=ReadOnlySkills(library),
+        ),
+        registry=WEB_PRIMITIVES,
+        config=config,
+    )
+    context = f.context(prior_safe_skills=before)
+    context = context.model_copy(
+        update={"task": context.task.model_copy(update={"id": own, "intent": "Create a project"})}
+    )
+    out = asyncio.run(StubHIA(ctx).refresh_skills(context, here, history))
+    return list(out.prior_safe_skills)
+
+
+def test_the_skills_on_offer_follow_the_page():
+    library = SkillLibrary()
+    skill = stored(summary_key="Create a project from the dashboard")
+    library.add(skill)
+    home, start = page(HOME, HOME_TREE), page(START, START_TREE)
+    on = {"skills_every_step": True}
+    assert chosen(library, home, **on) == [skill]
+    assert chosen(library, home) == []  # off: what the task began with is kept
+    assert chosen(library, start, before=(skill,), **on) == []  # it does not fit there
+    # Begun and not finished, so it stays.
+    going = called(skill, 0, home, start)
+    assert chosen(library, start, going, before=(skill,), **on) == [skill]
+
+
+def test_a_skill_of_the_same_task_is_not_offered():
+    library = SkillLibrary()
+    skill = stored(summary_key="Create a project from the dashboard")
+    library.add(skill)
+    on = {"skills_every_step": True, "skip_same_task": True}
+    assert chosen(library, page(HOME, HOME_TREE), own=skill.provenance.task_id, **on) == []
+
+
+def test_library_weighs_the_page_with_the_task():
+    lib = SkillLibrary()
+    a, b = (
+        f.skill(summary_key=k, status=SkillStatus.ACTIVE)
+        for k in ("create a project", "filter the list of issues")
+    )
+    lib.add(a)
+    lib.add(b.model_copy(update={"program": chain()}))
+
+    def best(**kw):
+        return asyncio.run(lib.select("create something", limit=1, **kw))[0].id
+
+    assert best() == a.id
+    assert best(state="the list of issues") == b.id

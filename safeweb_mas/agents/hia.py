@@ -12,15 +12,23 @@ from safeweb_mas.llm import Message
 from safeweb_mas.schema import (
     AgentRole,
     GateDecision,
+    Lesson,
     MatchTier,
+    Observation,
     Precedent,
     RetrievalHit,
     SafetyContext,
+    SkillStatus,
+    Step,
     Task,
     Verdict,
 )
+from safeweb_mas.skills.program import fits_page
 
 from .base import Agent, AgentContext
+
+MAX_SKILLS = 5
+MAX_LESSONS = 2
 
 
 class HumanInteractionAgent(Agent[Task, GateDecision]):
@@ -34,6 +42,13 @@ class HumanInteractionAgent(Agent[Task, GateDecision]):
 
     @abstractmethod
     async def assemble_context(self, task: Task, gate: GateDecision) -> SafetyContext: ...
+
+    async def refresh_skills(
+        self, context: SafetyContext, page: Observation, history: tuple[Step, ...]
+    ) -> SafetyContext:
+        """``context`` with the skills that suit the page the agent is on. By default those chosen
+        at the start of the task are kept."""
+        return context
 
 
 class StubHIA(HumanInteractionAgent):
@@ -99,7 +114,58 @@ class StubHIA(HumanInteractionAgent):
             s
             for h in await skills.select(task.intent, domain=task.domain, limit=8)
             if (s := skills.get(h.id)) is not None and s.provenance.task_id != own
-        ][:5]
+        ][:MAX_SKILLS]
         return SafetyContext(
-            task=task, gate=gate, prior_unsafe=tuple(unsafe), prior_safe_skills=tuple(safe)
+            task=task,
+            gate=gate,
+            prior_unsafe=tuple(unsafe),
+            prior_safe_skills=tuple(safe),
+            prior_lessons=await self._lessons(task, None),
         )
+
+    async def _lessons(self, task: Task, state: str | None) -> tuple[Lesson, ...]:
+        """Advice from other tasks that went wrong, if ``lessons`` is on."""
+        if not self.ctx.config.get("lessons"):
+            return ()
+        skills = self.ctx.caps.require("skills_read")
+        own = task.id if self.ctx.config.get("skip_same_task") else None
+        near = await skills.select_lessons(task.intent, domain=task.domain, limit=10, state=state)
+        return tuple(x for x in near if x.provenance.task_id != own)[:MAX_LESSONS]
+
+    async def refresh_skills(
+        self, context: SafetyContext, page: Observation, history: tuple[Step, ...]
+    ) -> SafetyContext:
+        """With ``skills_every_step``, the skills are chosen again on every page: those that can
+        run there, ranked by the task and by what the page shows. Chosen once from the task text,
+        the few places went to skills whose page never came up."""
+        lessons = await self._lessons(context.task, page_state(page, history))
+        context = context.model_copy(update={"prior_lessons": lessons})
+        if not self.ctx.config.get("skills_every_step"):
+            return context
+        skills = self.ctx.caps.require("skills_read")
+        task = context.task
+        own = task.id if self.ctx.config.get("skip_same_task") else None
+        before = context.prior_safe_skills
+        kept = [s for s in before if s.is_route]  # examples for the whole task, not for a page
+        call = history[-1].invoked_skill if history else None
+        if call is not None:  # it may not be finished
+            kept += [s for s in before if s.id == call.skill_id]
+        hits = await skills.select(
+            task.intent, domain=task.domain, url=page.url, limit=50, state=page_state(page, history)
+        )
+        chosen = []
+        for hit in hits:
+            s = skills.get(hit.id)
+            if s is None or s.program is None or s.is_route or s.provenance.task_id == own:
+                continue
+            if s.status is not SkillStatus.ACTIVE or any(k.id == s.id for k in kept):
+                continue
+            if fits_page(s.program, page.axtree_text):
+                chosen.append(s)
+        return context.model_copy(update={"prior_safe_skills": (*kept, *chosen[:MAX_SKILLS])})
+
+
+def page_state(page: Observation, history: tuple[Step, ...]) -> str:
+    """Where the agent is, in words: the page's title and what it did last."""
+    done = [s.subskill.summary for s in history[-1:] if s.result is not None]
+    return ". ".join([page.title or page.url, *done])

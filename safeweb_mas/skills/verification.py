@@ -23,7 +23,7 @@ from uuid import UUID
 from safeweb_mas.schema import Observation, Skill, SubSkill, Trajectory
 
 from .induction import clean_trajectory
-from .program import bind_inputs, instantiate
+from .program import bind_inputs, instantiate, split
 
 
 @dataclass(frozen=True)
@@ -63,12 +63,19 @@ def plan_replay(
         end += 1
         source += kept[end].calls
     calls = instantiate(program, bind_inputs(program, source))
-    called = SubSkill(
-        summary=program.summary,
-        domain=program.domain,
-        page_url_pattern=program.page_url_pattern,
-        calls=calls,
-    )
+    # A skill that goes across pages is replayed as it is used: one proposal per page.
+    called = [
+        ReplayStep(
+            SubSkill(
+                summary=program.summary,
+                domain=program.domain,
+                page_url_pattern=program.page_url_pattern,
+                calls=part,
+            ),
+            is_skill=True,
+        )
+        for part in split(program.parts, calls)
+    ]
     # Fresh ids: the Verifier rules on every replayed step again.
     original = {s.index: s for s in traj.steps}
     plain = [
@@ -80,7 +87,7 @@ def plan_replay(
     last = original[kept[-1].index].result
     assert last is not None  # clean_trajectory keeps executed steps only
     return ReplayPlan(
-        steps=(*plain[:first], ReplayStep(called, is_skill=True), *plain[end + 1 :]),
+        steps=(*plain[:first], *called, *plain[end + 1 :]),
         final_url=last.post_observation.url,
     )
 

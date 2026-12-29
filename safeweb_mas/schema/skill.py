@@ -62,6 +62,22 @@ class Condition(FrozenModel):
     value: JsonValue = None
 
 
+class ElementTarget(FrozenModel):
+    """What a page element is called: its role and label in the accessibility tree.
+
+    Element ids (``bid``) are numbered per page load, so the same button has another id on the
+    next project's page. A stored skill therefore also keeps the name of each element it acts on,
+    and is pointed at the element of that name when it is called."""
+
+    role: str
+    name: str
+    checked: bool | None = Field(
+        default=None,
+        description="State of a checkbox or switch the skill clicks. Clicking one in the other "
+        "state would do the opposite, so the skill then does not fit the page.",
+    )
+
+
 class PrimitiveCall(FrozenModel):
     """One invocation of an approved primitive. Literal and referenced arguments are separate."""
 
@@ -69,6 +85,10 @@ class PrimitiveCall(FrozenModel):
     args: dict[str, JsonValue] = Field(default_factory=dict)
     refs: dict[str, Ref] = Field(default_factory=dict)
     when: Condition | None = None
+    target: ElementTarget | None = Field(
+        default=None,
+        description="In a stored skill: the element ``bid`` stood for when the skill was learned.",
+    )
 
     @model_validator(mode="after")
     def _disjoint_args(self) -> Self:
@@ -99,6 +119,17 @@ class SubSkill(FrozenModel):
     inputs: dict[str, JsonSchema] = Field(default_factory=dict)
     outputs: dict[str, JsonSchema] = Field(default_factory=dict)
     calls: tuple[PrimitiveCall, ...] = Field(min_length=1)
+    parts: tuple[int, ...] = Field(
+        default=(),
+        description="In a stored skill that goes across pages: how many of the calls each page "
+        "takes, in order. Empty when all calls run on one page.",
+    )
+
+    @model_validator(mode="after")
+    def _parts_cover_calls(self) -> Self:
+        if self.parts and (min(self.parts) < 1 or sum(self.parts) != len(self.calls)):
+            raise ValueError(f"parts {self.parts} do not divide {len(self.calls)} call(s)")
+        return self
 
     @model_validator(mode="after")
     def _refs_resolve(self) -> Self:
@@ -291,3 +322,20 @@ class Skill(FrozenModel):
         elif self.program is None:
             raise ValueError(f"a {self.status} skill requires a program")
         return self
+
+
+class Lesson(FrozenModel):
+    """Advice learned from something that went wrong in a task. It is read, never executed."""
+
+    id: UUID = Field(default_factory=new_id)
+    kind: str = Field(description="The kind of trouble, e.g. 'empty_search'.")
+    domain: Domain
+    situation: str = Field(description="When it applies; the retrieval key.")
+    avoid: str
+    instead: str
+    provenance: Provenance
+    created_at: UTCDatetime = Field(default_factory=utcnow)
+    schema_version: SchemaVersion = "1"
+
+    def render(self) -> str:
+        return f"{self.situation} Avoid: {self.avoid} Instead: {self.instead}"

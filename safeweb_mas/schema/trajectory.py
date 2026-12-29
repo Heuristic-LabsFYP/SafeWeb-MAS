@@ -34,6 +34,9 @@ class SkillInvocation(FrozenModel):
     args: dict[str, JsonValue] = Field(
         default_factory=dict, description="The skill's inputs, as bound for this call."
     )
+    part: int = Field(
+        default=0, ge=0, description="Which part of a skill that goes across pages this step ran."
+    )
 
 
 class Step(FrozenModel):

@@ -2,6 +2,8 @@
 
 Skipped where no browser can start (CI installs neither)."""
 
+import time
+
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -78,6 +80,61 @@ def test_scroll_position_reports_the_part_of_the_page_on_screen():
         d.scroll("down")
         d.page.wait_for_timeout(200)
         assert d.scroll_position()[0] == 720
+    finally:
+        d.close()
+
+
+# A page as busy as one that draws charts: it moves only some time after the wheel turned.
+BUSY = """<body style='margin:0'><div style='height:3000px'>charts</div><script>
+addEventListener('wheel', (e) => {
+  e.preventDefault();
+  setTimeout(() => scrollBy(0, e.deltaY), 700);
+}, {passive: false});
+</script></body>"""
+
+
+def test_a_scroll_is_over_only_when_a_busy_page_has_moved():
+    d = driver_with(0)
+    try:
+        d.page.set_content(BUSY)
+        tops = []
+        for direction in ("down", "down", "up"):
+            d.scroll(direction)
+            tops.append(d.scroll_position()[0])
+        assert tops == [720, 1440, 720]
+    finally:
+        d.close()
+
+
+MENU = """<body style='margin:0'><{tag} style='position:fixed;left:0;top:0;width:200px;
+height:720px;overflow:auto'><a href='#' bid='1'>Contributors</a>
+<div style='height:1100px'>menu</div></{tag}>
+<main style='margin-left:200px;height:2600px'>charts</main></body>"""
+
+
+@pytest.mark.parametrize(("tag", "tops"), [("aside", [720, 1440, 720]), ("section", [0, 720, 720])])
+def test_with_the_pointer_on_a_side_menu_the_page_scrolls(tag, tops):
+    d = driver_with(0)
+    try:
+        d.page.set_content(MENU.format(tag=tag))
+        d.click_bid("1")
+        seen = []
+        for direction in ("down", "down", "up"):
+            d.scroll(direction)
+            seen.append(d.scroll_position()[0])
+        assert seen == tops  # any other box, such as a dialog's list, still scrolls by itself
+    finally:
+        d.close()
+
+
+def test_scrolling_on_at_the_end_of_a_page_does_not_wait():
+    d = driver_with(0)
+    try:
+        d.page.set_content("<body style='margin:0'><div style='height:300px'>short</div></body>")
+        started = time.monotonic()
+        d.scroll("down")
+        d.scroll("up")
+        assert time.monotonic() - started < 2
     finally:
         d.close()
 

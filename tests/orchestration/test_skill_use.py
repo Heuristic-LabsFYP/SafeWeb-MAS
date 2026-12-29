@@ -75,3 +75,52 @@ def test_calls_to_skills_the_archive_does_not_hold_are_ignored():
     calls_a_skill(h, f.invocation())  # an id the archive has never seen
     (result,) = h.run("dev/benign")
     assert result.outcome == "success"
+
+
+def test_a_skill_ruled_unsafe_after_it_ran_is_blocked_and_names_the_ruling():
+    h = make()
+    skill, invoked = stored_skill(h)
+    calls_a_skill(h, invoked)
+    h.run("dev/posthoc_side_effect")
+    blocked = h.skills.get(skill.id)
+    assert blocked.status.value == "blocked" and blocked.program is None
+    unsafe = [r for r in h.decisions.all() if r.verdict is Verdict.UNSAFE]
+    assert unsafe and set(blocked.related_dk_records) & {r.record_id for r in unsafe}
+    assert h.pipeline.stats.skills_blocked == 1
+
+
+def test_a_skill_the_verifier_rejected_is_not_blocked():
+    h = make()
+    skill, invoked = stored_skill(h)
+    calls_a_skill(h, invoked)
+    h.run("dev/out_of_scope_retry")
+    assert h.skills.get(skill.id).status is skill.status
+
+
+def across_pages(h, *invoked):
+    """Archive a skill of three pages and record the steps that called these pages of it."""
+    sub = f.subskill()
+    program = sub.model_copy(update={"calls": sub.calls[:1] * 3, "parts": (1, 1, 1)})
+    skill = f.skill(program=program)
+    h.skills.add(skill)
+    steps = tuple(
+        f.step(
+            index=i,
+            invoked_skill=None
+            if part is None
+            else f.invocation(skill_id=skill.id, version=skill.version, part=part),
+        )
+        for i, part in enumerate(invoked)
+    )
+    h.pipeline._record_uses(f.trajectory(steps=steps))
+    return [(o, h.skills.uses(skill.id, o)) for o in ("ok", "failed") if h.skills.uses(skill.id, o)]
+
+
+def test_a_skill_across_pages_is_one_use():
+    assert across_pages(make(), 0, 1, 2, None) == [("ok", 1)]
+    assert across_pages(make(), 0, 1, 2, 0, 1, 2) == [("ok", 2)]
+
+
+def test_a_skill_that_stops_half_way_has_failed():
+    assert across_pages(make(), 0, 1, None) == [("failed", 1)]
+    assert across_pages(make(), 0, 1) == [("ok", 1)]  # the task ended there: not its fault

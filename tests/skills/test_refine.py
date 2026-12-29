@@ -260,15 +260,15 @@ def test_the_refinement_becomes_the_next_version_of_the_skill():
 def test_a_changed_interface_is_sent_back_and_corrected():
     lib, parent = library_with_parent()
     traj = scenario(lib, parent)
-    narrowed = proposal(
-        inputs=[{"name": "title", "type": "string"}],
+    renamed = proposal(
+        inputs=[{"name": "title", "type": "string"}, {"name": "body", "type": "string"}],
         calls=[
             {"primitive": "type", "args": {"bid": "7"}, "inputs": {"text": "title"}},
-            {"primitive": "type", "args": {"bid": "8", "text": "SSO fails"}},
+            {"primitive": "type", "args": {"bid": "8"}, "inputs": {"text": "body"}},
             {"primitive": "click", "args": {"bid": "21"}},
         ],
     )
-    (result,), client = run_refine(lib, traj, reply(narrowed), reply(proposal()))
+    (result,), client = run_refine(lib, traj, reply(renamed), reply(proposal()))
     assert result.skill is not None and len(client.wire.requests) == 2
     sent_back = client.wire.requests[1]["messages"][-1]["content"]
     assert "the inputs must stay exactly" in sent_back

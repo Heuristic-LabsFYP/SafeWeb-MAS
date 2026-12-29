@@ -8,6 +8,10 @@ induction's, plus a ``refine:`` block (:class:`~safeweb_mas.skills.refine.Refine
     options:
       filter: { max_repairs: 2, refine: { enabled: true, min_failures: 1 } }
 
+``chains:`` (:class:`~safeweb_mas.skills.chains.ChainOptions`) adds skills that go across pages,
+and ``lessons:`` (:class:`~safeweb_mas.skills.lessons.LessonOptions`) advice from troubles. Each is
+off unless enabled.
+
 Refinement runs first, so a refined version, not a fresh induced skill, claims the recovery steps.
 An induced candidate with the same calls as a refinement is dropped. Everything returned is a
 CANDIDATE, and the orchestrator verifies it (#11) before it can become ACTIVE.
@@ -18,10 +22,13 @@ from __future__ import annotations
 from dataclasses import replace
 
 from safeweb_mas.agents.base import AgentContext
-from safeweb_mas.schema import Skill
+from safeweb_mas.decisionkeeper.writer import dominant_action_type
+from safeweb_mas.schema import AgentRole, Lesson, Provenance, Skill, SkillStatus
 
-from .filter_save import FilterInput
-from .induction import InducingSFS, cleared_ids
+from .chains import ChainOptions, describe, learn_chains
+from .filter_save import FilterInput, render_program, render_signature
+from .induction import InducingSFS, clean_trajectory, cleared_ids
+from .lessons import LessonOptions, learn_lessons
 from .refine import RefineOptions, SkillRefiner, refine_trajectory
 
 
@@ -31,6 +38,8 @@ class EvolvingSFS(InducingSFS):
     def __init__(self, ctx: AgentContext) -> None:
         config = dict(ctx.config)
         refine = RefineOptions.model_validate(config.pop("refine", None) or {})
+        self.chain_options = ChainOptions.model_validate(config.pop("chains", None) or {})
+        self.lesson_options = LessonOptions.model_validate(config.pop("lessons", None) or {})
         super().__init__(replace(ctx, config=config))
         self.refine_options = refine
 
@@ -48,7 +57,62 @@ class EvolvingSFS(InducingSFS):
         )
         for skill in induced:
             writer.add(skill)
-        return (*refined, *induced)
+        chains = await self.chains(inp)
+        for skill in chains:
+            writer.add(skill)
+        for lesson in await self.lessons(inp):
+            writer.add_lesson(lesson)
+        return (*refined, *induced, *chains)
+
+    async def lessons(self, inp: FilterInput) -> tuple[Lesson, ...]:
+        """Advice from what went wrong in ``inp``'s trajectory, also if the task failed."""
+        if not self.lesson_options.enabled:
+            return ()
+        found = await learn_lessons(
+            inp.trajectory,
+            self.ctx.require_llm(),
+            self.lesson_options,
+            cleared=cleared_ids(inp),
+            logger=self.ctx.log,
+        )
+        for lesson in found:
+            self.ctx.log.info("lesson learned: %s", lesson.render())
+        return tuple(found)
+
+    async def chains(self, inp: FilterInput) -> tuple[Skill, ...]:
+        """Skills that go across the pages of ``inp``'s trajectory, not yet archived."""
+        traj = inp.trajectory
+        if not self.chain_options.enabled or traj.outcome != "success":
+            return ()
+        clean = clean_trajectory(traj, cleared=cleared_ids(inp), max_text=self.options.max_text)
+        fixed = self.options.fixed_params
+        found = learn_chains(clean, self.ctx.registry, self.chain_options, fixed)
+        llm = self.ctx.require_llm() if found else None
+        out = []
+        for chain in found:
+            assert llm is not None
+            program = await describe(chain, traj.task.intent, llm, self.options.max_repairs)
+            self.ctx.log.info("chain of %d pages: %s", len(program.parts), program.summary)
+            out.append(
+                Skill(
+                    summary_key=program.summary,
+                    domain=program.domain,
+                    action_type=dominant_action_type(program, self.ctx.registry),
+                    signature=render_signature(program),
+                    program=program,
+                    code=render_program(program),
+                    status=SkillStatus.CANDIDATE,
+                    provenance=Provenance(
+                        run_id=traj.run_id,
+                        task_id=traj.task.id,
+                        trajectory_id=traj.id,
+                        step_index=chain.source[0].index,
+                        induced_by=AgentRole.FILTER,
+                        model="none (recorded steps)",
+                    ),
+                )
+            )
+        return tuple(s for s in out if self.worth_saving(s))
 
     async def refine(self, inp: FilterInput) -> tuple[Skill, ...]:
         """New versions of the skills that failed in ``inp``'s trajectory, not yet archived."""

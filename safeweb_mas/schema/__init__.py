@@ -53,7 +53,9 @@ from .skill import (
     ROUTE_PREFIX,
     Action,
     Condition,
+    ElementTarget,
     InputRef,
+    Lesson,
     OutputRef,
     PrimitiveCall,
     PrimitiveRegistry,
@@ -76,6 +78,7 @@ from .trajectory import (
 )
 
 PERSISTED_MODELS: tuple[type[FrozenModel], ...] = (
+    Lesson,
     Task,
     Trajectory,
     SubSkill,
@@ -109,7 +112,9 @@ __all__ = [
     "ExecutionResult",
     "FrozenModel",
     "GateDecision",
+    "ElementTarget",
     "InputRef",
+    "Lesson",
     "JsonSchema",
     "MatchTier",
     "Observation",
