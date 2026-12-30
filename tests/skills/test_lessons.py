@@ -13,7 +13,12 @@ from test_induction import SITE, call
 from safeweb_mas.agents.acting_prompt import render_user
 from safeweb_mas.llm.testing import FakeLLMClient
 from safeweb_mas.schema import AgentRole, ExecutionResult, Lesson
-from safeweb_mas.skills.lessons import LessonOptions, find_troubles, learn_lessons
+from safeweb_mas.skills.lessons import (
+    LessonOptions,
+    find_troubles,
+    learn_lessons,
+    lesson_outcome,
+)
 from safeweb_mas.skills.library import SkillLibrary
 
 MEMBERS = f"{SITE}/members"
@@ -185,6 +190,29 @@ def test_the_pipeline_notes_whether_a_shown_lesson_helped():
     h.pipeline._record_lesson_uses(traj(*SEARCHES))
     h.pipeline._record_lesson_uses(traj(SEARCHES[1]))
     assert noted == [False, True]
+
+
+def test_a_task_that_does_not_do_what_a_lesson_is_about_does_not_count():
+    look = step(0, HOME, HOME_TREE, [call("click", bid="2")])
+    assert lesson_outcome(lesson(), traj(look)) is None
+    h = make()
+    noted = []
+    h.skills.record_lesson_use = lambda i, t, helped: noted.append(helped)
+    x = lesson()
+    h.pipeline._shown_lessons = {x.id: x}
+    h.pipeline._record_lesson_uses(traj(look))
+    assert noted == []
+
+
+def test_a_failure_elsewhere_is_not_held_against_a_lesson():
+    about = {"situation": "Opening a new project", "avoid": "Clicking twice", "instead": "Wait"}
+    x = lesson(kind="browser_failure", **about)
+    assert lesson_outcome(x, traj(broken(0))) is False  # link 'New project'
+    issues = step(1, HOME, HOME_TREE, [call("click", bid="4")])
+    failed = issues.model_copy(update={"result": broken(0).result})
+    assert lesson_outcome(x, traj(failed)) is None
+    worked = step(0, HOME, HOME_TREE, [call("click", bid="2")])
+    assert lesson_outcome(x, traj(worked, failed)) is True
 
 
 def test_choosing_for_a_page_brings_no_lessons_unless_on():

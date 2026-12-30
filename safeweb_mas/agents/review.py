@@ -10,6 +10,7 @@ It judges completion only. Whether a step is safe stays with the Verifier.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -149,7 +150,8 @@ def obvious(inp: ActInput) -> Review | None:
     return EMPTY_SEARCH if empty else None
 
 
-def review_messages(inp: ActInput, answer: str | None) -> list[Message]:
+def review_messages(inp: ActInput, answer: str | None, doubts: Sequence[str] = ()) -> list[Message]:
+    """``doubts``: what code found in the history that speaks against the finish."""
     task = inp.context.task
     seen = screens(inp)
     parts = [f"Task: {task.intent}"]
@@ -162,6 +164,7 @@ def review_messages(inp: ActInput, answer: str | None) -> list[Message]:
     note = search_note(inp)
     if note:
         parts.append("Recorded by the system: " + note)
+    parts.extend("Recorded by the system: " + doubt for doubt in doubts)
     parts.append("The agent's answer:\n" + untrusted(shorten(answer or "(none)", 1000)))
     parts.append("Is every part of the task done?")
     return [Message.system(REVIEW_SYSTEM), Message.user("\n\n".join(parts))]

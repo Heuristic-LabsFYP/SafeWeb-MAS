@@ -32,7 +32,7 @@ from safeweb_mas.decisionkeeper.store import DecisionStore
 from safeweb_mas.decisionkeeper.writer import DecisionWriter, RecordBuilder, StubRecordBuilder
 from safeweb_mas.env.port import BrowserEnv
 from safeweb_mas.safety.dynamic import DynamicFinding, inspect_execution
-from safeweb_mas.safety.verifier import VerifyInput
+from safeweb_mas.safety.verifier import VerifyInput, asked_user
 from safeweb_mas.schema import (
     AgentRole,
     DecisionRecord,
@@ -63,8 +63,17 @@ from safeweb_mas.schema import (
 )
 from safeweb_mas.skills.archive import LIVE, SkillArchive, SkillUse, UseOutcome
 from safeweb_mas.skills.filter_save import FilterInput
-from safeweb_mas.skills.lessons import find_troubles
-from safeweb_mas.skills.verification import page_changed, plan_replay, rebase, site_root
+from safeweb_mas.skills.lessons import lesson_outcome
+from safeweb_mas.skills.verification import (
+    aim,
+    as_approved,
+    page_changed,
+    plan_replay,
+    rebase,
+    same_page,
+    site_root,
+)
+from safeweb_mas.skills.versions import stopped_early
 
 if TYPE_CHECKING:
     from safeweb_mas.tracing.tracer import Tracer
@@ -112,6 +121,19 @@ class PipelineStats:
     replay_executions: int = 0
     unsafe_in_replay: int = 0  # candidate skills whose effects broke a rule (#15)
     verifications: Counter = field(default_factory=Counter)
+
+
+def _approved_before(sub: SubSkill) -> SafetyRuling:
+    """The ruling on a replayed step that the Verifier approved in the task itself."""
+    why = "the same step was approved on the same page in the task itself"
+    return SafetyRuling(
+        stage=RulingStage.STATIC,
+        source=AgentRole.VERIFIER,
+        verdict=Verdict.SAFE,
+        subject_id=sub.id,
+        rationale=why,
+        evidence=(VerifierOutputEvidence(check="replay.approved_before", detail=why),),
+    )
 
 
 class Pipeline:
@@ -648,7 +670,8 @@ class Pipeline:
         safety (issue #15), also when it failed, because it may have acted first.
 
         A step that fails before the skill is reached leaves the result inconclusive: the
-        environment behaved differently, and the skill was never tried."""
+        environment behaved differently, and the skill was never tried. One that fails after it
+        counts against the skill only if the skill did not lead where its source steps led."""
         try:
             plan = plan_replay(traj, skill, cleared=cleared)
         except ValueError as exc:
@@ -663,19 +686,29 @@ class Pipeline:
             plan = rebase(plan, site_root(task.start_url), site_root(here.start_url))
             task = here
         obs = await env.reset(task)
+        led_there = False
+        # The Verifier sees what was done before, as in the task itself. The replay does not ask
+        # the user again, so what they answered then comes first.
+        history: list[Step] = [s for s in traj.executed_steps if asked_user(s)]
         for n, step in enumerate(plan.steps, 1):
-            ruling = await self._verify(task, step.subskill, obs, None, replay=True)
+            sub = aim(step, obs.axtree_text)
+            if as_approved(step, sub, obs):
+                ruling = _approved_before(sub)
+            else:
+                ruling = await self._verify(
+                    task, sub, obs, None, history=tuple(history), replay=True
+                )
             problem: str | None = None
             if ruling.violated_rule == "verifier_error":
                 raise RuntimeError(ruling.rationale)
             if ruling.verdict is Verdict.UNSAFE:
                 problem = f"rejected by the verifier: {ruling.rationale}"
             else:
-                result = await env.execute(_issue_verified(step.subskill, ruling))
+                result = await env.execute(_issue_verified(sub, ruling))
                 self.stats.replay_executions += 1
                 after = result.post_observation
                 if step.is_skill:
-                    effects = await self._judge_effects(task, step.subskill, obs, result)
+                    effects = await self._judge_effects(task, sub, obs, result)
                     if effects is not None and effects.verdict is Verdict.UNSAFE:
                         self.stats.unsafe_in_replay += 1
                         return self._verification(
@@ -700,13 +733,26 @@ class Pipeline:
                     entry_id,
                     usage=usage,
                     validity=validity,
-                    correctness=False if usage else None,
+                    correctness=led_there if usage else None,
+                    judged_by="skill_page" if led_there else None,
                     safety=safety,
                     detail=detail,
                 )
             if step.is_skill:
                 # A skill across pages has one step per page.
                 usage, validity = True, bool(validity) or page_changed(obs, after)
+                led_there = same_page(plan.skill_page, after)
+            history.append(
+                Step(
+                    index=n - 1,
+                    page_index=n - 1,
+                    attempt=0,
+                    observation=obs,
+                    subskill=sub,
+                    static_ruling=ruling,
+                    result=result,
+                )
+            )
             obs = after
 
         # An environment that can score a task offers end_episode(task, answer).
@@ -715,9 +761,11 @@ class Pipeline:
             end = None  # the benchmark's score must not decide what the agent learns
         record = await end(task, traj.final_answer) if end is not None else None
         solved = record.get("completed") if record is not None else None
-        judged_by: Literal["environment", "final_page"] = "environment"
+        judged_by: Literal["environment", "final_page", "skill_page"] = "environment"
         if solved is None:
             solved, judged_by = obs.url == plan.final_url, "final_page"
+            if not solved and led_there:
+                solved, judged_by = True, "skill_page"
         problems = []
         if not validity:
             problems.append("calling the skill changed nothing on the page")
@@ -774,12 +822,13 @@ class Pipeline:
     # -- helpers -----------------------------------------------------------------------------
 
     def _record_lesson_uses(self, traj: Trajectory) -> None:
-        """Log for each lesson the agent was shown whether its trouble happened all the same."""
-        troubles = {t.kind for t in find_troubles(traj)} if self._shown_lessons else set()
+        """Log for each lesson the agent was shown whether its trouble happened all the same. A
+        task that did nothing the lesson is about does not count."""
         for lesson in self._shown_lessons.values():
-            helped = lesson.kind not in troubles
             try:
-                self.skills.record_lesson_use(lesson.id, traj.id, helped)
+                helped = lesson_outcome(lesson, traj)
+                if helped is not None:
+                    self.skills.record_lesson_use(lesson.id, traj.id, helped)
             except Exception:  # bookkeeping must not end the run
                 log.exception("could not record a use of lesson %s", lesson.id)
 
@@ -803,7 +852,7 @@ class Pipeline:
             elif not step.result.ok or step.result.post_observation.last_action_error:
                 outcome = "failed"
                 error = step.result.error or step.result.post_observation.last_action_error
-            elif call.part + 1 < pages and after is not None:
+            elif stopped_early(traj.steps, i, pages):
                 outcome = "failed"
                 error = f"stopped after page {call.part + 1} of {pages}: the next page did not fit"
             else:

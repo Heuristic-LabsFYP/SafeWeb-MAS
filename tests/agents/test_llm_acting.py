@@ -21,8 +21,10 @@ from safeweb_mas.agents.acting_prompt import (
 )
 from safeweb_mas.agents.base import AgentContext, Capabilities
 from safeweb_mas.agents.llm_acting import (
+    MAX_LISTED,
     ActDecision,
     LLMActingAgent,
+    TrackedDecision,
     element_ids,
     matching_controls,
     needs_user,
@@ -202,6 +204,13 @@ def test_unparsable_output_is_asked_for_once_more_and_then_gives_up():
     last = client.wire.requests[-1]["messages"]
     assert "too long and was cut off" in last[-1]["content"]
     assert not any(m["content"] == "not json" for m in last)  # the cut replies are left out
+
+
+def test_the_lists_of_a_reply_are_limited_so_that_it_cannot_run_on():
+    lists = TrackedDecision.model_json_schema()["properties"]
+    assert {k: lists[k]["maxItems"] for k in ("calls", "proven", "facts")} == dict.fromkeys(
+        ("calls", "proven", "facts"), MAX_LISTED
+    )
 
 
 @pytest.mark.parametrize(

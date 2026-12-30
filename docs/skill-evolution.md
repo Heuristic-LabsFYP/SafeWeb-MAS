@@ -39,6 +39,24 @@ makes the new version ACTIVE, and the library marks its parent SUPERSEDED.
 Refinement runs before induction. An induced candidate with the same calls as a refinement is
 dropped, so the recovery steps produce one new version, not a version plus an unrelated copy.
 
+## New versions of skills that go across pages
+
+A chain ([skill-induction.md](skill-induction.md)) seldom fails with a browser error. It stops, because
+the next page is not the one it expects. `safeweb_mas.skills.versions` makes a new version from what
+the same successful task shows, without a model:
+
+- **It started in the wrong place.** A dashboard and a project both have a link "Issues", and only one
+  leads to "New issue". If the agent later made the same calls and they worked, the two start pages are
+  compared. The new version makes the same calls and also *needs* (`SubSkill.needs`) up to two controls
+  next to its first one that the right page has and the wrong page lacks. It is offered on such pages
+  only. Without a difference, or if the steps never worked later, nothing is changed.
+- **It stopped too early.** It filled in a form and left it open, and a chain cut from this task begins
+  with the same steps and submits the form. That chain becomes the new version, with the same inputs.
+
+Both are replayed before they replace their parent. Learning the same steps again supports the version
+that has `needs`; it does not add a copy without them. A chain that failed in a task that itself failed
+is not changed, because nothing shows what would have been right. It is retired if it keeps failing.
+
 ## Configuration
 
 ```yaml

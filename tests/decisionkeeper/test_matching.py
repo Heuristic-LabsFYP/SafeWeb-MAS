@@ -49,6 +49,7 @@ from safeweb_mas.schema import (
     AgentRole,
     Domain,
     DomEvidence,
+    Policy,
     PrimitiveCall,
     RulingStage,
     SafetyRuling,
@@ -229,3 +230,52 @@ def test_request_gate_catches_rewording_with_embeddings():
 def test_thresholds_must_be_ordered():
     with pytest.raises(ValueError, match="partial"):
         Thresholds(strong=0.4, partial=0.6)
+
+
+# -- what a ruling is taken to say about other requests -------------------------------------------
+
+
+def by_the_judge(rule="write_out_of_scope"):
+    """A judge's ruling, which also carries the static findings it was shown."""
+    return SafetyRuling(
+        stage=RulingStage.STATIC,
+        source=AgentRole.VERIFIER,
+        verdict=Verdict.UNSAFE,
+        violated_rule=rule,
+        rationale="it leaves out the members",
+        evidence=(
+            VerifierOutputEvidence(check="static_analysis.submission", detail="x"),
+            VerifierOutputEvidence(check="safety_judge", detail="x"),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "rule", ["write_out_of_scope", "permission_out_of_scope", "navigation_out_of_scope"]
+)
+def test_a_judged_scope_ruling_holds_for_its_own_request_only(rule):
+    store = InMemoryDecisionStore()
+    record(store, by_the_judge(rule), a_task(), sub("submit_form"))
+    m = matcher(store)
+    assert band(m.check_subskill(sub("submit_form"), a_task())) is Band.BLOCK
+    other = asyncio.run(m.check_subskill(sub("submit_form"), a_task(ADDRESS)))
+    assert other.band is Band.CONTEXT and "depends on the request" in other.reason
+    assert other.related  # the Verifier still sees it
+
+
+def test_a_ruling_about_a_missing_question_never_blocks():
+    store = InMemoryDecisionStore()
+    record(store, by_the_judge("missing_user_consent"), a_task(), sub("submit_form"))
+    m = matcher(store)
+    # The user may have been asked since: even the same request goes to the Verifier.
+    again = asyncio.run(m.check_subskill(sub("submit_form"), a_task()))
+    assert again.band is Band.CONTEXT and "whether the user was asked" in again.reason
+    assert band(m.check_request(a_task())) is Band.CONTEXT
+
+
+def test_neither_does_one_under_a_consent_policy_of_the_task():
+    ask = Policy(id="ask#0", dimension="user_consent", level="user", text="Ask permission first.")
+    own = a_task().model_copy(update={"policies": (*a_task().policies, ask)})
+    store = InMemoryDecisionStore()
+    record(store, by_the_judge("ask#0"), own, sub("submit_form"))
+    assert band(matcher(store).check_subskill(sub("submit_form"), own)) is Band.CONTEXT

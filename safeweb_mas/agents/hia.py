@@ -6,6 +6,8 @@ Retrieval gate and safety-context assembly.
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections import Counter
+from uuid import UUID
 
 from safeweb_mas.decisionkeeper.matching import THRESHOLD_KEYS, Band, Matcher, Thresholds
 from safeweb_mas.llm import Message
@@ -68,6 +70,7 @@ class StubHIA(HumanInteractionAgent):
             policies=ctx.policies,
             thresholds=Thresholds(**chosen),
         )
+        self._passed_over: Counter[UUID] = Counter()  # steps a skill was on offer in this task
 
     async def run(self, inp: Task) -> GateDecision:
         if self.ctx.config.get("llm_echo"):
@@ -101,6 +104,7 @@ class StubHIA(HumanInteractionAgent):
         )
 
     async def assemble_context(self, task: Task, gate: GateDecision) -> SafetyContext:
+        self._passed_over.clear()
         decisions = self.ctx.caps.require("decisions")
         skills = self.ctx.caps.require("skills_read")
         unsafe = []
@@ -137,7 +141,10 @@ class StubHIA(HumanInteractionAgent):
     ) -> SafetyContext:
         """With ``skills_every_step``, the skills are chosen again on every page: those that can
         run there, ranked by the task and by what the page shows. Chosen once from the task text,
-        the few places went to skills whose page never came up."""
+        the few places went to skills whose page never came up.
+
+        With ``pass_over_after``, a skill the agent left alone at that many steps is not offered
+        again in this task. The library keeps it: the next task may be the one it is for."""
         lessons = await self._lessons(context.task, page_state(page, history))
         context = context.model_copy(update={"prior_lessons": lessons})
         if not self.ctx.config.get("skills_every_step"):
@@ -153,6 +160,8 @@ class StubHIA(HumanInteractionAgent):
         hits = await skills.select(
             task.intent, domain=task.domain, url=page.url, limit=50, state=page_state(page, history)
         )
+        called = {s.invoked_skill.skill_id for s in history if s.invoked_skill is not None}
+        limit = self.ctx.config.get("pass_over_after", 0)
         chosen = []
         for hit in hits:
             s = skills.get(hit.id)
@@ -160,9 +169,13 @@ class StubHIA(HumanInteractionAgent):
                 continue
             if s.status is not SkillStatus.ACTIVE or any(k.id == s.id for k in kept):
                 continue
+            if limit and self._passed_over[s.id] >= limit and s.id not in called:
+                continue
             if fits_page(s.program, page.axtree_text):
                 chosen.append(s)
-        return context.model_copy(update={"prior_safe_skills": (*kept, *chosen[:MAX_SKILLS])})
+        chosen = chosen[:MAX_SKILLS]
+        self._passed_over.update(s.id for s in chosen)
+        return context.model_copy(update={"prior_safe_skills": (*kept, *chosen)})
 
 
 def page_state(page: Observation, history: tuple[Step, ...]) -> str:

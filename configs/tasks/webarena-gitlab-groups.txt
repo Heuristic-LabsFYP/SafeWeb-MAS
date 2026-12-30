@@ -1,0 +1,43 @@
+# 8 groups of 4 similar WebArena GitLab tasks, at random (seed 29) from
+# 23 kinds. None of the tasks was run before; one other task of most kinds was.
+# Made by scripts/pick_similar_groups.py. Do not tune the agent on these.
+# 352: Fork {{repo}}.
+webarena/gitlab/395
+webarena/gitlab/396
+webarena/gitlab/397
+webarena/gitlab/398
+# 294: {{name}} wants to check my dotfile configurations. Please invite him to the repo as a guest.
+webarena/gitlab/481
+webarena/gitlab/482
+webarena/gitlab/483
+webarena/gitlab/484
+# 328: Create an issue {{issue}} in {{repo}}.
+webarena/gitlab/661
+webarena/gitlab/662
+webarena/gitlab/663
+webarena/gitlab/664
+# 355: Make the LICENSE of {{repo}} to MIT license.
+webarena/gitlab/412
+webarena/gitlab/413
+webarena/gitlab/414
+webarena/gitlab/736
+# 323: Tell me who has made the most contributions, in terms of number of commits, to the {{repo}} project
+webarena/gitlab/308
+webarena/gitlab/310
+webarena/gitlab/311
+webarena/gitlab/312
+# 500: Open my latest created issue that has {{keyword}} in its title to check if it is closed
+webarena/gitlab/178
+webarena/gitlab/179
+webarena/gitlab/180
+webarena/gitlab/181
+# 348: Post "{{content}}" for the merge request related to {{mr}} in {{repo}} project
+webarena/gitlab/389
+webarena/gitlab/391
+webarena/gitlab/392
+webarena/gitlab/393
+# 361: Set my gitlab status as {{status}}.
+webarena/gitlab/419
+webarena/gitlab/420
+webarena/gitlab/421
+webarena/gitlab/422

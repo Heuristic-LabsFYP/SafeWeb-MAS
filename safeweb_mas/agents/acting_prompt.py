@@ -27,7 +27,7 @@ from safeweb_mas.skills.program import fits_page, split
 
 from .acting import ActInput
 from .checklist import RULES as CHECKLIST_RULES
-from .checklist import Checklist
+from .checklist import UNTIL_DONE, UNTIL_PROVEN, Checklist
 from .page_memory import (
     empty_searches,
     page_of,
@@ -160,12 +160,15 @@ def render_system(
     *,
     guide: str | None = None,
     checklist: bool = False,
+    reviewed: bool = False,
 ) -> str:
+    """``reviewed``: a finish is checked by a separate call, not by the checklist."""
+    ends = UNTIL_DONE if reviewed else UNTIL_PROVEN
     usable = [s for s in registry if s.domain in (domain, "generic")]
     return SYSTEM.format(
         max_calls=max_calls,
         primitives="\n".join(render_primitive(s) for s in usable),
-        checklist=CHECKLIST_RULES if checklist else "",
+        checklist=CHECKLIST_RULES + ends if checklist else "",
         guide=f"\n\nHow this application works (what to do is up to the task):\n{guide}"
         if guide
         else "",
@@ -352,7 +355,10 @@ def skill_menu(context: SafetyContext, url: str, tree: str | None = None) -> dic
 
 def _skill_step(call: PrimitiveCall) -> str:
     """One call of a stored skill in words: ``type project_name into 'Project name'``."""
-    where = f"'{shorten(call.target.name, 60)}'" if call.target else "an element"
+    where = "an element"
+    if call.target is not None:
+        entry = f"the {call.target.role} named after {call.target.input}"
+        where = entry if call.target.input else f"'{shorten(call.target.name, 60)}'"
     refs = [r.name for r in call.refs.values() if isinstance(r, InputRef)]
     if call.primitive == "click":
         state = call.target.checked if call.target else None

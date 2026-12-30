@@ -90,11 +90,15 @@ def parts_of(sub: SubSkill) -> list[SubSkill]:
     """The program of each page of ``sub``, with the inputs that page uses."""
     if not sub.parts:
         return [sub]
-    out = []
+    out: list[SubSkill] = []
     for calls in split(sub.parts, sub.calls):
         used = {r.name for c in calls for r in c.refs.values() if isinstance(r, InputRef)}
+        used |= {c.target.input for c in calls if c.target and c.target.input}
         inputs = {k: v for k, v in sub.inputs.items() if k in used}
-        out.append(sub.model_copy(update={"calls": calls, "inputs": inputs, "parts": ()}))
+        # What the start page needs says nothing about the pages after it.
+        needs = () if out else sub.needs
+        update = {"calls": calls, "inputs": inputs, "parts": (), "needs": needs}
+        out.append(sub.model_copy(update=update))
     return out
 
 
@@ -106,6 +110,17 @@ _LINE = re.compile(r"^\s*\[([^\]\s]+)\] (\w+)(?: '((?:[^'\\]|\\.|'(?!,|$))*)')?"
 _STATE = re.compile(r"\bchecked=['\"]?(true|false)")
 TOGGLES = frozenset({"checkbox", "switch", "radio"})
 """Roles whose click sets a value in a form and leaves the page as it is."""
+
+
+def elements(tree: str) -> list[tuple[str, str, str]]:
+    """The id, role and label of every element in ``tree``, in order."""
+    return [(bid, role, " ".join(name.split())) for bid, role, name in _LINE.findall(tree)]
+
+
+def names_value(label: str, value: object) -> bool:
+    """Whether ``label`` holds ``value``, compared word by word."""
+    here, said = (" ".join(re.findall(r"\w+", str(t).lower())) for t in (label, value))
+    return len(said) > 2 and f" {said} " in f" {here} "
 
 
 def element_role(tree: str, bid: object) -> tuple[str, str] | None:
@@ -146,12 +161,17 @@ def element_target(tree: str, bid: object) -> ElementTarget | None:
     return None
 
 
-def find_target(tree: str, target: ElementTarget) -> list[str]:
-    """The ids of the elements in ``tree`` with the role and label of ``target``."""
+def find_target(
+    tree: str, target: ElementTarget, values: Mapping[str, Any] | None = None
+) -> list[str]:
+    """The ids of the elements in ``tree`` with the role and label of ``target``. ``values`` are
+    the skill's inputs, for a target named after one of them."""
+    value = (values or {}).get(target.input) if target.input else None
     return [
         bid
-        for bid, role, name in _LINE.findall(tree)
-        if role == target.role and _same_name(name, target.name)
+        for bid, role, name in elements(tree)
+        if role == target.role
+        and (names_value(name, value) if target.input else _same_name(name, target.name))
     ]
 
 
@@ -170,23 +190,27 @@ def with_targets(sub: SubSkill, source: Sequence[PrimitiveCall], trees: Sequence
 
 
 def retarget(
-    sub: SubSkill, calls: Sequence[PrimitiveCall], tree: str
+    sub: SubSkill,
+    calls: Sequence[PrimitiveCall],
+    tree: str,
+    values: Mapping[str, Any] | None = None,
 ) -> tuple[tuple[PrimitiveCall, ...], list[str]]:
     """The bound ``calls`` of ``sub`` pointed at the elements of the current page, and what does
     not fit.
 
     A call whose target is on the page exactly once gets that element's id. If the element the
     skill was learned on is still there under the same name, its id is kept. A target that is
-    missing, or that several elements share, is a problem: the skill must not guess."""
+    missing, or that several elements share, is a problem: the skill must not guess. ``values``
+    are the skill's inputs."""
     out: list[PrimitiveCall] = []
-    problems: list[str] = []
+    problems = [f"this page has no {t}" for t in sub.needs if not find_target(tree, t)]
     for i, (stored, call) in enumerate(zip(sub.calls, calls, strict=True)):
         target = stored.target
         if target is None or "bid" not in call.args:
             out.append(call)
             continue
-        found = find_target(tree, target)
-        label = f"{target.role} {target.name!r}"
+        found = find_target(tree, target, values)
+        label = str(target)
         bid = str(call.args["bid"])
         bid = bid if bid in found or len(found) != 1 else found[0]
         if bid in found and not _state_fits(tree, bid, target):
@@ -205,11 +229,14 @@ def retarget(
 
 def fits_page(sub: SubSkill, tree: str) -> bool:
     """Whether every named element of ``sub`` is on the page of ``tree``, exactly once or under
-    its recorded id, and every checkbox it clicks is in the state it was learned in.
+    its recorded id, every checkbox it clicks is in the state it was learned in, and the page has
+    what the skill ``needs``.
 
     Of a skill that goes across pages, only the first page can be compared."""
+    if not all(find_target(tree, t) for t in sub.needs):
+        return False
     for call in split(sub.parts, sub.calls)[0]:
-        if call.target is None:
+        if call.target is None or call.target.input:  # its name is not known yet
             continue
         found = find_target(tree, call.target)
         bid = str(call.args.get("bid"))
@@ -220,6 +247,30 @@ def fits_page(sub: SubSkill, tree: str) -> bool:
         if not _state_fits(tree, bid, call.target):
             return False
     return True
+
+
+def leaves_form_open(sub: SubSkill) -> bool:
+    """Whether ``sub`` types into a field and does nothing after it that could submit it."""
+    open_ = False
+    for call in sub.calls:
+        if call.primitive == "type":
+            open_ = call.args.get("press_enter") is not True
+        elif call.primitive == "press_key" or (
+            call.primitive == "click" and (call.target is None or call.target.role == "button")
+        ):
+            open_ = False
+    return open_
+
+
+STOPS_EARLY = "It does not submit the form."
+
+
+def say_where_it_stops(sub: SubSkill) -> SubSkill:
+    """``sub`` whose summary says so if it leaves a form open, so that no agent takes the form for
+    submitted."""
+    if not leaves_form_open(sub) or STOPS_EARLY in sub.summary:
+        return sub
+    return sub.model_copy(update={"summary": f"{sub.summary.rstrip('. ')}. {STOPS_EARLY}"})
 
 
 def without_targets(calls: Sequence[PrimitiveCall]) -> tuple[PrimitiveCall, ...]:

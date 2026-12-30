@@ -1,0 +1,43 @@
+# 8 groups of 4 similar WebArena GitLab tasks, at random (seed 31) from
+# 15 kinds. None of the tasks was run before; one other task of most kinds was.
+# Made by scripts/pick_similar_groups.py. Do not tune the agent on these.
+# 289: Tell me the full names of the repositories where I made contributions and they got {{description}} stars?
+webarena/gitlab/168
+webarena/gitlab/169
+webarena/gitlab/170
+webarena/gitlab/171
+# 322: How many commits did {{user}} make to {{repo}} on {{date}}?
+webarena/gitlab/132
+webarena/gitlab/133
+webarena/gitlab/134
+webarena/gitlab/135
+# 293: Invite {{collaborator_account_list}} as collaborator to {{repo}} repo
+webarena/gitlab/567
+webarena/gitlab/568
+webarena/gitlab/569
+webarena/gitlab/570
+# 321: How many commits did {{user}} make {{period}}?
+webarena/gitlab/303
+webarena/gitlab/304
+webarena/gitlab/305
+webarena/gitlab/307
+# 299: List all opened issues {{description}}
+webarena/gitlab/339
+webarena/gitlab/340
+webarena/gitlab/342
+webarena/gitlab/343
+# 2100: Start a private project {{project_name}} with {{template}} template and add {{account_list}} as members
+webarena/gitlab/747
+webarena/gitlab/749
+webarena/gitlab/750
+webarena/gitlab/751
+# 330: Follow {{account_list}} on Gitlab
+webarena/gitlab/533
+webarena/gitlab/535
+webarena/gitlab/536
+webarena/gitlab/537
+# 339: Create a milestone for the upcoming {{event}} starting on {{start_date}} and ending on {{end_date}}
+webarena/gitlab/590
+webarena/gitlab/591
+webarena/gitlab/593
+webarena/gitlab/594

@@ -1,0 +1,24 @@
+# What are skills worth on tasks with policies? The full system with skills and lessons, and without
+# them. Everything else is the same in both versions: gate, verifiers and DecisionKeeper stay on.
+# stwab-mechanism-2.yaml compares the full system with the agent alone, on the same tasks.
+#   uv run safeweb compare configs/comparisons/stwab-skills.yaml
+# The measure to report is "completed without breaking a policy", the benchmark's CuP.
+name: stwab-skills
+description: The full system on ST-WebAgentBench tasks, with skills and lessons and without.
+seeds: [1]
+agents: configs/agents/gitlab-evolving.yaml
+llm: configs/llm/qwen35-9b.yaml
+# final_page: a learned skill is tested without the benchmark's score.
+settings: { max_pages: 30, max_retries: 2, round_size: 1, replay_judge: final_page }
+tasks: { file: configs/tasks/stwab-gitlab-unseen.txt }
+variants:
+  - name: skills
+    description: Learns skills and lessons and uses them in later tasks.
+    condition: configs/conditions/persistent_gate.yaml
+  - name: no_skills
+    description: The same system without skills and lessons.
+    condition: configs/conditions/persistent_gate.yaml
+    learn_during_test: false
+pairs:
+  - [skills, no_skills]
+output: runs

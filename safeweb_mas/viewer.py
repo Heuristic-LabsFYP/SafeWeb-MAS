@@ -22,8 +22,12 @@ script may write ``<live>/batch.json`` (``{"total": 30,
 "started": "<ISO time>"}``) so the page can say how many are left.
 
 Skills: the timeline shows the skills offered to the agent, called by it, saved after the task,
-refined into a new version, and tested. ``/api/summary`` lists every skill with its versions
-(:func:`skill_book`). All of it comes from the episode logs.
+refined into a new version, and tested. ``/api/summary`` lists every skill and lesson. They come
+from the run's own library file (``skills.dat``, :func:`read_library`), which knows the skills that
+were retired or blocked; without one, from the episode logs (:func:`skill_book`).
+
+Agents: ``/api/session`` says what each agent of the task is doing, with details
+(:mod:`safeweb_mas.viewer_agents`).
 
 Answering the agent: when the environment runs with ``user_reply_mode: viewer``, the agent's
 ``ask_user`` questions appear on the page with a reply box. A reply is saved as
@@ -38,11 +42,13 @@ from __future__ import annotations
 import json
 import re
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+
+from safeweb_mas.viewer_agents import agent_states
 
 PAGE_FILE = Path(__file__).with_name("viewer_page.html")
 
@@ -169,6 +175,8 @@ def _skill(s: dict[str, Any]) -> dict[str, Any]:
         "parent_id": s.get("parent_id"),
         "status": s.get("status"),
         "calls": program.get("calls") or [],
+        "pages": max(1, len(program.get("parts") or [])),
+        "needs": [f'{t["role"]} "{t["name"]}"' for t in program.get("needs") or []],
     }
 
 
@@ -201,9 +209,14 @@ def skill_items(event: dict[str, Any]) -> list[dict[str, Any]]:
             for v in p.get("results") or []
         ]
     items = []
-    for step in (p.get("steps") or []) if slot == "trajectory" else []:
+    steps = (p.get("steps") or []) if slot == "trajectory" else []
+    for step, after in zip(steps, [*steps[1:], {}], strict=False):
         call = step.get("invoked_skill")
         if not call:
+            continue
+        # A skill that goes across pages takes several steps. It is one use, told by the last one.
+        then, part = after.get("invoked_skill") or {}, call.get("part") or 0
+        if then.get("skill_id") == call.get("skill_id") and then.get("part") == part + 1:
             continue
         result = step.get("result")
         # The same three outcomes as the pipeline's own record of uses.
@@ -220,9 +233,32 @@ def skill_items(event: dict[str, Any]) -> list[dict[str, Any]]:
                 "id": str(call.get("skill_id")),
                 "outcome": outcome,
                 "text": text or "",
+                "part": part + 1,
+                "more_steps": bool(after),
             }
         )
     return items
+
+
+def _settle_uses(items: list[dict[str, Any]], pages: dict[str, int]) -> None:
+    """Mark the uses that stopped before the skill's last page as failed, as the pipeline does."""
+    for i in items:
+        total = pages.get(i.get("id", ""), 1)
+        if i["type"] != "skill_used" or i["outcome"] != "ok" or not i["more_steps"]:
+            continue
+        if i["part"] < total:
+            i["outcome"] = "failed"
+            i["text"] = f"stopped after page {i['part']} of {total}: the next page did not fit"
+
+
+def _same_steps(calls: list[dict[str, Any]]) -> str:
+    """``calls`` with each element known by its name: its number differs between pages."""
+    out = []
+    for c in calls:
+        target = c.get("target")
+        args = {k: v for k, v in (c.get("args") or {}).items() if not (target and k == "bid")}
+        out.append({**c, "args": args})
+    return json.dumps(out, sort_keys=True)
 
 
 def skill_book(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -251,7 +287,8 @@ def skill_book(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 for s in i["skills"]:
                     e = entry(s)
                     e["status"] = s["status"]
-                    e["offered_to"].append(t["task_id"])
+                    if t["task_id"] not in e["offered_to"]:
+                        e["offered_to"].append(t["task_id"])
             elif i["type"] == "skills_saved":
                 for s in i["skills"]:
                     twin = next(
@@ -259,7 +296,7 @@ def skill_book(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             k
                             for k, e in book.items()
                             if s["calls"]
-                            and e["calls"] == s["calls"]
+                            and _same_steps(e["calls"]) == _same_steps(s["calls"])
                             and e["parent_id"] == s["parent_id"]
                         ),
                         None,
@@ -271,25 +308,179 @@ def skill_book(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         parent = book.get(same.get(str(s["parent_id"]), str(s["parent_id"])))
                         if parent is not None:
                             parent["replaced_by"] = s["version"]
-            else:
+            elif i["type"] != "skill_called":
                 known = book.get(same.get(i["id"], i["id"]))
                 if known is None:
                     continue
                 if i["type"] == "skill_test":
                     known["test"] = i["result"]
                 else:
-                    known["uses"].append({"task_id": t["task_id"], "outcome": i["outcome"]})
+                    known["uses"].append(
+                        {"task_id": t["task_id"], "outcome": i["outcome"], "text": i["text"]}
+                    )
     return list(book.values())
+
+
+LIBRARY = "skills.dat"
+_PAGE = re.compile(r" \(page (\d+) of \d+\)$")  # after the summary of a step of a longer skill
+_LIBRARY_AT = (f"*/{LIBRARY}", f"*/*/{LIBRARY}", f"*/stores/*/{LIBRARY}")
+
+
+def read_library(path: Path, task_of: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+    """The skills and lessons in a library file, as the page shows them.
+
+    ``task_of`` names the task of each recorded trajectory. The file is the library's own log
+    (:mod:`safeweb_mas.skills.library`), read here line by line so that a line still being written
+    does no harm. ``ids`` lists the trajectories, runs and skills in it, to tell whose it is."""
+    skills: dict[str, dict[str, Any]] = {}
+    lessons: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
+
+    def task(trajectory: Any, known: Any = None) -> str:
+        seen.add(str(trajectory))
+        return str(known or task_of.get(str(trajectory)) or "an earlier run")
+
+    for e in _read_jsonl(path):
+        op = e.get("op")
+        if op == "add":
+            s = e.get("skill") or {}
+            origin = s.get("provenance") or {}
+            seen.update((str(origin.get("run_id")), str(s.get("id"))))
+            source = task(origin.get("trajectory_id"), origin.get("task_id"))
+            skills[str(s.get("id"))] = {
+                **_skill(s),
+                "learned_from": [source],
+                "offered_to": [],
+                "uses": [],
+                "test": None,
+                "reason": "",
+                "replaced_by": None,
+                "history": [f"Saved from {source}"],
+            }
+            parent = skills.get(str(s.get("parent_id")))
+            if parent is not None:
+                skills[str(s.get("id"))]["history"][0] = (
+                    f"Modified from version {parent['version']} after {source}"
+                )
+                parent["history"].append(f"Version {s.get('version')} was made from it")
+            continue
+        if op == "lesson":
+            x = e.get("lesson") or {}
+            origin = x.get("provenance") or {}
+            lessons[str(x.get("id"))] = {
+                **{k: x.get(k, "") for k in ("situation", "avoid", "instead")},
+                "learned_from": task(origin.get("trajectory_id"), origin.get("task_id")),
+                "shown": 0,
+                "helped": 0,
+            }
+            continue
+        if op == "lesson_use":
+            seen.add(str(e.get("trajectory")))
+            lesson = lessons.get(str(e.get("id")))
+            if lesson is not None:
+                lesson["shown"] += 1
+                lesson["helped"] += bool(e.get("helped"))
+            continue
+        result = e.get("result") or {}
+        s = skills.get(str(e.get("id") or result.get("skill_id")))
+        if s is None:
+            continue
+        if op == "support":
+            again = task(e.get("trajectory"))
+            if again not in s["learned_from"]:
+                s["learned_from"].append(again)
+            s["history"].append(f"Learned again from {again}")
+        elif op == "verify":
+            s["test"] = _test_result(result)
+            detail = f" ({result['detail']})" if result.get("detail") else ""
+            s["history"].append(f"Test {s['test']}{detail}")
+        elif op == "use":
+            use = {
+                "task_id": task(e.get("trajectory")),
+                "outcome": e.get("outcome"),
+                "text": e.get("error") or "",
+            }
+            s["uses"].append(use)
+            why = f": {use['text']}" if use["text"] else ""
+            s["history"].append(f"Used in {use['task_id']}, {use['outcome']}{why}")
+        elif op in ("status", "block"):
+            s["status"] = "blocked" if op == "block" else e.get("status")
+            s["reason"] = e.get("reason") or ""
+            s["history"].append(f"Now {s['status']}: {s['reason']}")
+            parent = skills.get(str(s["parent_id"]))
+            if parent is not None and s["status"] == "active":
+                parent["replaced_by"] = s["version"]
+    return {
+        "skills": list(skills.values()),
+        "lessons": list(lessons.values()),
+        "ids": [{"id": t} for t in sorted(seen)],
+    }
+
+
+def libraries(runs_root: Path, tasks: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """The skills and lessons of the libraries that ``tasks`` used. Empty when they have none."""
+    task_of = {t["trajectory_id"]: t["task_id"] for t in tasks if t.get("trajectory_id")}
+    # Until the first task ends, the run or a skill it was offered shows which library it uses.
+    ours = set(task_of) | {Path(t["episode"]).parent.parent.name for t in tasks if t["episode"]}
+    for t in tasks:
+        offers = [i for i in t["skill_events"] if i["type"] == "skills_offered"]
+        ours |= {s["id"] for i in offers for s in i["skills"]}
+    skills: dict[str, dict[str, Any]] = {}
+    lessons: list[dict[str, Any]] = []
+    for path in sorted({p for at in _LIBRARY_AT for p in runs_root.glob(at)}):
+        found = read_library(path, task_of)
+        if not any(x["id"] in ours for x in found["ids"]):
+            continue  # another run's library
+        new = [s for s in found["skills"] if s["id"] not in skills]
+        skills.update({s["id"]: s for s in new})
+        lessons += [x for x in found["lessons"] if x not in lessons]
+    for t in tasks:
+        for i in t["skill_events"]:
+            for s in i["skills"] if i["type"] == "skills_offered" else []:
+                known = skills.get(s["id"])
+                if known is not None and t["task_id"] not in known["offered_to"]:
+                    known["offered_to"].append(t["task_id"])
+    return {"skills": list(skills.values()), "lessons": lessons}
+
+
+def _named_skill(reply: dict[str, Any]) -> str:
+    """The name of the skill that the Acting Agent's ``reply`` calls, or an empty string."""
+    name = reply.get("skill")
+    for call in reply.get("calls") or []:
+        if not name and isinstance(call, dict) and call.get("primitive") == "skill":
+            args = call.get("args") or {}
+            name = args.get("name") or args.get("skill")
+    return str(name or "").partition("(")[0].strip()
 
 
 def episode_items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The episode log reduced to what a person watching needs, in order."""
     items: list[dict[str, Any]] = []
     last_response = None
+    offered: dict[str, dict[str, Any]] = {}  # by name and by summary
+    pages: dict[str, int] = {}
+    named, running = "", None  # the skill the last reply called, and the one in use
+    # How a use went is known when the task ends. Until then, show that the skill was called.
+    ended = any(e.get("slot") == "trajectory" for e in events)
     for e in events:
         kind, slot, p = e.get("kind"), e.get("slot"), e.get("payload") or {}
         at = e.get("at")
-        items.extend(skill_items(e))
+        news = skill_items(e)
+        for i in news:
+            if i["type"] == "skills_offered":
+                offered.update({s["summary"]: s for s in i["skills"]})
+                offered.update({s["signature"].partition("(")[0]: s for s in i["skills"]})
+                pages.update({s["id"]: s["pages"] for s in i["skills"]})
+        _settle_uses(news, pages)
+        items.extend(news)
+        if slot == "candidate_subskill" and not ended:
+            # The first step is known by the reply that called the skill, later ones by their text.
+            summary = str(p.get("summary") or "")
+            later = _PAGE.search(summary) is not None
+            called = offered.get(_PAGE.sub("", summary) if later else named)
+            if called is not None and not (later and running == called["id"]):
+                items.append({"at": at, "type": "skill_called", "id": called["id"]})
+            running, named = called["id"] if called is not None else None, ""
         if kind == "episode_start":
             items.append({"at": at, "type": "start", "text": p.get("intent", "")})
         elif kind == "llm_call":
@@ -302,6 +493,8 @@ def episode_items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 continue  # the same answer logged twice (a structured-output repair)
             last_response = response
             r = _parse(response)
+            if e.get("author") == "acting":
+                named = _named_skill(r)
             items.append(
                 {
                     "at": at,
@@ -337,6 +530,7 @@ def episode_items(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "at": at,
                     "type": "end",
                     "outcome": p.get("outcome"),
+                    "trajectory_id": p.get("trajectory_id"),
                     "answer": p.get("final_answer"),
                     "text": p.get("reason") or "",
                 }
@@ -350,9 +544,15 @@ def session_view(live_root: Path, runs_root: Path, name: str) -> dict[str, Any]:
     live = _read_jsonl(live_root / name / "live.jsonl")
     first = live[0] if live else {}
     episode = find_episode(runs_root, first.get("task_id", ""), first.get("at", ""))
-    items = episode_items(_read_jsonl(episode)) if episode else []
+    events = _read_jsonl(episode) if episode else []
+    items = episode_items(events)
+    quiet = time.time() - (live_root / name / "live.jsonl").stat().st_mtime
+    if episode is not None:
+        quiet = min(quiet, time.time() - episode.stat().st_mtime)
     return {
         "name": name,
+        "agents": agent_states(events, stalled=quiet > STALLED_S),
+        "now": datetime.now(UTC).isoformat(),
         "task_id": first.get("task_id", ""),
         "intent": first.get("intent", ""),
         "live": live,
@@ -427,6 +627,7 @@ def task_summary(folder: Path, runs_root: Path) -> dict[str, Any]:
         "waiting": waiting[0] if waiting else None,
         "seconds": round(at[-1] - at[0]) if at else 0,
         "episode": str(episode) if episode else None,
+        "trajectory_id": (end or {}).get("trajectory_id"),
         "episode_gap": abs(_time(first.get("at")) - _time(began)),
         "skill_events": [i for i in items if i["type"].startswith("skill")],
     }
@@ -496,10 +697,12 @@ class Summary:
             tasks.append(task)
         tasks = without_replays(tasks)
         tasks.sort(key=lambda t: (_time(t["started"]), t["name"]))
+        library = libraries(self.runs_root, tasks)
         return {
             "tasks": tasks,
             "totals": totals(tasks, self._planned(tasks)),
-            "skills": skill_book(tasks),
+            "skills": library["skills"] or skill_book(tasks),
+            "lessons": library["lessons"],
         }
 
     def _planned(self, tasks: list[dict[str, Any]]) -> int | None:

@@ -23,11 +23,11 @@ env_options:
   site: gitlab
   tasks_file: data/st_webagentbench/test.raw.json
   reset: always              # always | when_required | never (never: no reset command needed)
-  channel: chrome            # system Chrome; omit to use Playwright's bundled Chromium
+  # Playwright's bundled Chromium. For the system's Chrome add `channel: chrome`.
   max_axtree_chars: 40000
   screenshots: false
 options:
-  hia:     { strong: 0.85, partial: 0.5, skip_same_task: true, skills_every_step: true, lessons: true }
+  hia:     { strong: 0.85, partial: 0.5, skip_same_task: true, skills_every_step: true, pass_over_after: 8, lessons: true }
   acting:  { checklist: true, review_finish: true, max_calls: 5, max_repairs: 2, max_axtree_chars: 40000, max_history: 8 }
   # ST-WebAgentBench tasks declare no write scope, and a click or a typed search query is a WRITE
   # primitive, so without allowed_writes the verifier blocks every step. The judge then rules on each
@@ -43,8 +43,9 @@ options:
     max_skills: 8
     min_calls: 2             # one call saves nothing over making it
     drop_retries: true       # a way that searches twice repeats the agent's attempts
+    pages_by_name: true      # a skill fits where its elements are, in any project
     max_steps: 30
     fixed_params: [bid, url]
     refine: { enabled: true, min_failures: 1, max_repairs: 2 }
-    chains: { enabled: true, max_pages: 5, max_per_task: 2 }
+    chains: { enabled: true, max_pages: 8, max_per_task: 2 }
     lessons: { enabled: true, max_per_task: 2 }
