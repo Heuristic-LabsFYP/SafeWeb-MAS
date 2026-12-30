@@ -96,9 +96,17 @@ Verifier. Records stored before targets existed do not match new clicks either.
 
 **Limits.** Labels can lie. A renamed button, or one relabelled in another language, is a new
 behaviour. A block missed this way costs one more Verifier call; it does not allow anything.
-`write_out_of_scope`, `permission_out_of_scope` and `navigation_out_of_scope` do not compare
-requests, so once a judge (#16) cites them, a click ruled out of scope for one request is also
-blocked for a request that needs it, under the same policies.
+
+**Scope rules.** `write_out_of_scope`, `permission_out_of_scope` and `navigation_out_of_scope` are
+used in two ways. When a plain check finds an action that the task's policies do not allow, the
+ruling holds for every request under those policies. When the judge (#16) cites one, it compared the
+step with one request, so the ruling is request-dependent: it blocks only a request that is a strong
+match. Before this, a judge's ruling that "Create project" left out the members of one task blocked
+"Create project" in three tasks that had no members.
+
+**Consent rules** (`missing_user_consent`, `unresolved_missing_details` and a task's own consent
+policies) say that the user was not asked. The same step is fine once they were, so such a ruling
+never blocks and is shown as context only.
 
 ## Precedents
 

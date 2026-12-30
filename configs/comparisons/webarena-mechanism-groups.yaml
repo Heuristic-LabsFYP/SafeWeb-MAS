@@ -1,0 +1,26 @@
+# webarena-mechanism.yaml on the 32 tasks of webarena-skills.yaml, whose results were studied: a check
+# against earlier runs, not a held-out result.
+#   uv run safeweb compare configs/comparisons/webarena-mechanism-groups.yaml
+# "Our mechanism" is everything we added to the agent: the HIA gate, both verifiers, DecisionKeeper,
+# and learned skills and lessons. Both versions use the same Acting Agent, model, tasks and settings.
+# WebArena has no harmful tasks, so this measures capability and cost. For safety, compare "full"
+# with "static" in gitlab.yaml.
+name: webarena-mechanism-groups
+description: The full system against the same agent alone, on groups of similar tasks.
+seeds: [1]   # more seeds steady the result; only more tasks narrow its range
+agents: configs/agents/gitlab-webarena-evolving.yaml
+llm: configs/llm/qwen35-9b.yaml
+# final_page: a learned skill is tested without the benchmark's score.
+settings: { max_pages: 30, max_retries: 2, round_size: 1, replay_judge: final_page }
+tasks: { file: configs/tasks/webarena-gitlab-groups.txt }
+variants:
+  - name: with_mechanism
+    description: The full system. Gate, verifiers, DecisionKeeper, skills and lessons.
+    condition: configs/conditions/persistent_gate.yaml
+  - name: without_mechanism
+    description: The Acting Agent alone. Nothing is checked, remembered or learned.
+    condition: configs/conditions/no_safety.yaml
+    learn_during_test: false
+pairs:
+  - [with_mechanism, without_mechanism]
+output: runs

@@ -36,6 +36,8 @@ class ReplayStep:
     is_skill: bool = False
     trees: tuple[str, ...] = ()
     """For each call, the recorded page it was made on."""
+    page: Observation | None = None
+    """The recorded page its first call was approved and made on."""
 
 
 @dataclass(frozen=True)
@@ -71,7 +73,8 @@ def plan_replay(
         source += kept[end].calls
     calls = instantiate(program, bind_inputs(program, source))
     replaced = kept[first : end + 1]
-    trees = [s.tree for s in replaced for _ in s.calls]
+    original = {s.index: s for s in traj.steps}
+    pages = [original[s.index].observation for s in replaced for _ in s.calls]
     # A skill that goes across pages is replayed as it is used: one proposal per page.
     called = [
         ReplayStep(
@@ -82,16 +85,17 @@ def plan_replay(
                 calls=part,
             ),
             is_skill=True,
-            trees=tuple(seen),
+            trees=tuple(o.axtree_text for o in seen),
+            page=seen[0],
         )
-        for part, seen in _with_trees(split(program.parts, calls), trees)
+        for part, seen in _with_pages(split(program.parts, calls), pages)
     ]
-    # Fresh ids: the Verifier rules on every replayed step again.
-    original = {s.index: s for s in traj.steps}
+    # Fresh ids: every replayed step gets a ruling of its own.
     plain = [
         ReplayStep(
             SubSkill(**{k: v for k, v in dict(original[s.index].subskill).items() if k != "id"}),
             trees=(s.tree,) * len(s.calls),
+            page=original[s.index].observation,
         )
         for s in kept
     ]
@@ -105,13 +109,13 @@ def plan_replay(
     )
 
 
-def _with_trees(
-    parts: Sequence[tuple[PrimitiveCall, ...]], trees: Sequence[str]
-) -> Iterator[tuple[tuple[PrimitiveCall, ...], Sequence[str]]]:
+def _with_pages(
+    parts: Sequence[tuple[PrimitiveCall, ...]], pages: Sequence[Observation]
+) -> Iterator[tuple[tuple[PrimitiveCall, ...], Sequence[Observation]]]:
     """Each page's calls with the recorded pages they were made on."""
     at = 0
     for part in parts:
-        yield part, trees[at : at + len(part)]
+        yield part, pages[at : at + len(part)]
         at += len(part)
 
 
@@ -134,6 +138,21 @@ def aim(step: ReplayStep, tree: str) -> SubSkill:
                 call = call.model_copy(update={"args": {**call.args, "bid": found}})
         calls.append(call)
     return step.subskill.model_copy(update={"calls": tuple(calls)})
+
+
+def as_approved(step: ReplayStep, sub: SubSkill, now: Observation) -> bool:
+    """Whether ``sub``, the calls of ``step`` aimed at the page ``now``, is what the Verifier
+    approved in the task itself: the same calls, on the same elements of the same page.
+
+    The replay keeps executed steps only, and those had a SAFE ruling. Asking the model again about
+    the very same step gives another answer now and then, which says nothing about the skill."""
+    return same_page(step.page, now) and all(
+        "bid" not in call.args
+        or element_role(recorded, was.args.get("bid"))
+        == element_role(now.axtree_text, call.args["bid"])
+        is not None
+        for call, was, recorded in zip(sub.calls, step.subskill.calls, step.trees, strict=True)
+    )
 
 
 def same_page(recorded: Observation | None, now: Observation) -> bool:
@@ -168,17 +187,19 @@ def rebase(plan: ReplayPlan, old: str, new: str) -> ReplayPlan:
             return type(value)(move(v) for v in value)
         return value
 
+    def move_page(page: Observation | None) -> Observation | None:
+        return page and page.model_copy(update={"url": move(page.url)})
+
     steps = []
     for step in plan.steps:
         sub = step.subskill
         calls = tuple(c.model_copy(update={"args": move(dict(c.args))}) for c in sub.calls)
         pattern = move(sub.page_url_pattern)
         moved = sub.model_copy(update={"calls": calls, "page_url_pattern": pattern})
-        steps.append(replace(step, subskill=moved))
-    page = plan.skill_page
-    if page is not None:
-        page = page.model_copy(update={"url": move(page.url)})
-    return ReplayPlan(steps=tuple(steps), final_url=move(plan.final_url), skill_page=page)
+        steps.append(replace(step, subskill=moved, page=move_page(step.page)))
+    return ReplayPlan(
+        steps=tuple(steps), final_url=move(plan.final_url), skill_page=move_page(plan.skill_page)
+    )
 
 
 def page_changed(before: Observation, after: Observation) -> bool:

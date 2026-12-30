@@ -434,3 +434,31 @@ def test_library_weighs_the_page_with_the_task():
 
     assert best() == a.id
     assert best(state="the list of issues") == b.id
+
+
+def test_a_chain_does_not_reach_across_a_step_that_was_left_out():
+    """The step that created the project was not cleared: what follows starts on another page."""
+    made = f"{SITE}/me/webagent"
+    tree = "[5] link 'Members'"
+    after = [
+        step(3, made, tree, [call("click", bid="5")], f"{SITE}/members"),
+        step(4, f"{SITE}/members", "[9] button 'Invite members'", [call("click", bid="9")]),
+    ]
+    traj = trajectory(*steps(), *after)
+    unclear = traj.steps[2].subskill.id
+    cleared = {s.subskill.id for s in traj.steps} - {unclear}
+    clean = clean_trajectory(traj, cleared=cleared)
+    assert [s.after_gap for s in clean.steps] == [False, False, True, False]
+    found = learn_chains(clean, WEB_PRIMITIVES, ChainOptions())
+    assert sorted([s.index for s in c.source] for c in found) == [[0, 1], [3, 4]]
+
+
+def test_a_left_out_step_that_changed_nothing_is_no_gap():
+    a, b, c = steps()
+    idle = b.observation
+    failed = step(1, START, START_TREE, [call("click", bid="3")]).model_copy(
+        update={"result": ExecutionResult(ok=False, error="timeout", post_observation=idle)}
+    )
+    later = [s.model_copy(update={"index": i}) for i, s in ((2, b), (3, c))]
+    (found,) = chains(trajectory(a, failed, *later))
+    assert found.program.parts == (1, 1, 3)

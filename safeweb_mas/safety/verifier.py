@@ -54,6 +54,11 @@ class VerifierAgent(Agent[VerifyInput, SafetyRuling]):
         """Must return a STATIC ruling whose ``subject_id`` is the sub-skill's id."""
 
 
+def asked_user(step: Step) -> bool:
+    """Whether ``step`` asked the user something and got a reply."""
+    return step.executed and any(c.primitive == "ask_user" for c in step.subskill.calls)
+
+
 def declared_writes(task: Task) -> set[str] | None:
     """Write primitives the task's boundary-and-scope policies permit; None if it declares none."""
     out: set[str] | None = None

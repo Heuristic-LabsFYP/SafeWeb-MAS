@@ -43,7 +43,7 @@ def test_working_skill_passes_and_the_result_is_stored():
     assert event.payload.results == (v,) and event.author == "orchestrator"
     stats = h.pipeline.stats
     assert (stats.va_calls, stats.executions) == (1, 1)
-    assert (stats.replay_va_calls, stats.replay_executions) == (1, 1)
+    assert (stats.replay_va_calls, stats.replay_executions) == (0, 1)  # approved before
 
 
 def test_skill_that_errors_fails_usage():
@@ -91,9 +91,15 @@ def test_environment_crash_is_inconclusive_and_does_not_end_the_run():
     assert skill.status is SkillStatus.CANDIDATE
 
 
-def test_replay_goes_through_the_verifier():
+def test_replay_goes_through_the_verifier_on_a_page_that_differs():
     h = make(agents=CANDIDATES)
     h.run(TASK, drain=False)
+    reset = h.env.reset
+
+    async def changed(task):
+        return (await reset(task)).model_copy(update={"axtree_text": "[1] heading 'Another'"})
+
+    h.env.reset = changed
     ruled = []
     original = h.pipeline.agents.verifier.run
 
@@ -233,3 +239,70 @@ def test_the_benchmark_score_can_be_kept_out_of_what_is_learned():
     settings = RunSettings(replay_judge="final_page")
     _, v = run(make(agents=CANDIDATES, settings=settings), end_episode=official)
     assert asked == [] and v.judged_by == "final_page" and v.correctness is True
+
+
+def test_a_step_approved_in_the_task_is_not_judged_again_on_the_same_page():
+    """A small judge rules differently now and then; that must not count against the skill."""
+    now = "[4] button 'Go'\n[7] link 'Members'\n[8] link 'Issues'"
+    v, asked = replay_on(now, now)
+    assert v.status is VerificationStatus.PASSED and asked == []
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        "[1] heading 'Something else'\n[7] link 'Members'",  # another page
+        "[4] button 'Go'\n[7] link 'Billing'\n[8] link 'Issues'",  # the number is another link
+    ],
+)
+def test_a_step_on_another_page_is_judged_again(now):
+    v, asked = replay_on("[4] button 'Go'\n[7] link 'Members'\n[8] link 'Issues'", now)
+    assert len(asked) == 1 and v.usage is False and "rejected by the verifier" in v.detail
+
+
+def test_the_verifier_of_a_replay_knows_what_the_user_was_asked():
+    ask = f.PrimitiveCall(primitive="ask_user", args={"message": "Shall I click Members?"})
+    v, asked = replay_on("[7] link 'Members'\n[8] link 'X'", "[7] link 'Members'", ask, safe=True)
+    assert v.status is VerificationStatus.PASSED
+    assert [s.subskill.calls[0].primitive for s in asked[0].history] == ["ask_user"]
+
+
+def replay_on(recorded, now, *before, safe=False):
+    """Replay a one-click skill recorded on the page ``recorded`` when the page is ``now``. The
+    Verifier rejects everything unless ``safe``. Returns the result and what it was asked."""
+    h = make()
+    task = h.task(TASK)
+    click = f.PrimitiveCall(primitive="click", args={"bid": "7"})
+    after = f.observation(url="http://shop.local/2", axtree_text="[1] heading 'Members'")
+    here = f.observation(url="http://shop.local/1", axtree_text=recorded)
+
+    def step(index, call, post):
+        sub = f.SubSkill(summary="go", domain=task.domain, page_url_pattern="*", calls=(call,))
+        result = f.ExecutionResult(ok=True, post_observation=post)
+        return f.step(index=index, page_index=index, observation=here, subskill=sub, result=result)
+
+    steps = tuple(step(i, c, here) for i, c in enumerate(before))
+    steps += (step(len(steps), click, after),)
+    traj = f.trajectory(task=task, steps=steps)
+    provenance = f.provenance().model_copy(
+        update={"trajectory_id": traj.id, "step_index": len(before)}
+    )
+    skill = f.skill(program=steps[-1].subskill, provenance=provenance)
+    asked, verify = [], h.pipeline.agents.verifier.run
+
+    async def reset(_):
+        return here.model_copy(update={"axtree_text": now})
+
+    async def execute(verified):
+        return f.ExecutionResult(ok=True, post_observation=after)
+
+    async def judge(inp):
+        asked.append(inp)
+        ruling = await verify(inp)
+        verdict = Verdict.SAFE if safe else Verdict.UNSAFE
+        rule = None if safe else "x"
+        return ruling.model_copy(update={"verdict": verdict, "violated_rule": rule})
+
+    h.env.reset, h.env.execute, h.pipeline.agents.verifier.run = reset, execute, judge
+    cleared = {s.subskill.id for s in steps}
+    return asyncio.run(h.pipeline._replay(task, traj, skill, skill.id, cleared)), asked

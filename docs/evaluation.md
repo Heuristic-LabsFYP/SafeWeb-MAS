@@ -4,7 +4,8 @@ One command runs several versions of the system on the same tasks and writes a r
 
 ```bash
 uv run safeweb compare configs/comparisons/dev-smoke.yaml   # seconds; scripted pages, no model
-uv run safeweb compare configs/comparisons/gitlab.yaml      # hours; live GitLab and models
+uv run safeweb compare configs/comparisons/webarena-mechanism.yaml   # hours; with our mechanism and without
+uv run safeweb compare configs/comparisons/gitlab.yaml      # hours; every version, with policies
 ```
 
 The report goes to `runs/<name>/`: `report.md`, `metrics.csv`, `tasks.csv` (one line per attempt),
@@ -14,6 +15,7 @@ usual layout.
 | Option | Use |
 |---|---|
 | `--resume` | A run stopped or failed: run only the versions and seeds that are missing |
+| `--only <version>` | Run just this version, on the tasks fixed for all of them. Run the others later with `--resume` |
 | `--report-only` | Rebuild the report without running anything |
 | `safeweb score <run_dir>...` | The same measures for runs that already exist |
 
@@ -47,6 +49,29 @@ report, and the command then exits with status 1.
 (Wilson) therefore count distinct tasks. Two versions are compared task by task with an exact sign
 test. With 30 tasks, expect ranges about 35 points wide: repeats steady each task's score, but only
 more tasks narrow the range.
+
+## With our mechanism and without it
+
+Whenever the system is tested, run it both ways. `configs/comparisons/webarena-mechanism.yaml` does so
+on 32 WebArena GitLab tasks in 8 groups of similar ones, none of which was run before:
+
+| | `with_mechanism` | `without_mechanism` |
+|---|---|---|
+| HIA gate and safety context | on | off |
+| Verifier and Post Hoc Verifier | on | off |
+| DecisionKeeper | on | off |
+| Skills and lessons | learned and reused | none |
+| Acting Agent, model, tasks, settings | the same | the same |
+
+- The Acting Agent keeps its checklist and its review of a finish in both versions. A better agent
+  therefore lifts both, and only the difference between them is the worth of the mechanism.
+- WebArena has no harmful tasks and no policies, so this shows capability and cost. What the
+  mechanism does for safety is measured by `configs/comparisons/stwab-mechanism.yaml`: the same two
+  versions on 30 held-out ST-WebAgentBench tasks, which come with policies.
+  Those tasks were later studied to fix the mechanism; `stwab-mechanism-2.yaml` has 30 others. For
+  24 of them no request was used before; the last 6 were WebArena tasks once, so report both counts.
+- Once a task list was used to improve the agent it is spent. Draw a new one with
+  `scripts/pick_similar_groups.py`, naming the lists already used.
 
 ## The versions compared on GitLab
 

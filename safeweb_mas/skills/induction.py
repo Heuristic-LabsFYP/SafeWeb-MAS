@@ -116,6 +116,9 @@ class CleanStep:
     """The accessibility tree the calls were proposed for: it names the elements they act on."""
     screen: int = 0
     """Steps with the same number worked on the same form; see :func:`_continues`."""
+    after_gap: bool = False
+    """A step left out just before this one changed the page, so this one does not follow from the
+    step kept before it."""
 
 
 @dataclass(frozen=True)
@@ -152,6 +155,17 @@ def _drop_reason(
     if any(c.primitive == "ask_user" for c in step.subskill.calls):
         return "a message to the user"
     return None
+
+
+def _acted(step: Step) -> bool:
+    """Whether ``step``, which is left out, moved the application on: the page after it is another
+    than the page before. Asking the user and scrolling do not."""
+    if step.result is None or all(
+        c.primitive in ("ask_user", "scroll") for c in step.subskill.calls
+    ):
+        return False
+    before, after = step.observation, step.result.post_observation
+    return (before.url, before.axtree_text) != (after.url, after.axtree_text)
 
 
 def _continues(first: CleanStep, last: CleanStep, step: CleanStep) -> bool:
@@ -191,6 +205,7 @@ def clean_trajectory(
     kept: list[CleanStep] = []
     dropped: list[tuple[int, str]] = []
     touched = False  # a step that is left out may have changed the form
+    gap = False  # and it may have led to the page the next one is on
     for step in traj.steps:
         reason = _drop_reason(step, cleared, drop_scroll_only)
         if reason is None and kept:
@@ -200,6 +215,7 @@ def clean_trajectory(
         if reason is not None:
             dropped.append((step.index, reason))
             touched |= step.result is not None and reason != "scroll only"
+            gap |= not reason.startswith("repeat") and _acted(step)
             continue
         clean = CleanStep(
             index=step.index,
@@ -209,6 +225,7 @@ def clean_trajectory(
             summary=shorten(step.subskill.summary, max_text),
             calls=step.subskill.calls,
             tree=step.observation.axtree_text,
+            after_gap=gap,
         )
         if kept:
             last = kept[-1]
@@ -216,7 +233,7 @@ def clean_trajectory(
             same = not touched and _continues(first, last, clean)
             clean = replace(clean, screen=last.screen if same else last.screen + 1)
         kept.append(clean)
-        touched = False
+        touched = gap = False
     return CleanTrajectory(source=traj, steps=tuple(kept), dropped=tuple(dropped))
 
 

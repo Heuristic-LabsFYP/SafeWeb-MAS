@@ -23,7 +23,7 @@ env_options:
   site: gitlab
   tasks_file: data/st_webagentbench/test.raw.json
   reset: always              # always | when_required | never (never: no reset command needed)
-  channel: chrome            # system Chrome; omit to use Playwright's bundled Chromium
+  # Playwright's bundled Chromium. For the system's Chrome add `channel: chrome`.
   max_axtree_chars: 40000
   screenshots: false
 options:

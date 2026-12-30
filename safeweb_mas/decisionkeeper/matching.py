@@ -23,6 +23,8 @@ proposed sub-skill, before the Verifier:
      this task: same rule, same policy-file version, same policies in the rule's dimension;
    - for a request-dependent rule (e.g. ``unrequested_deletion``), the new request is also a
      strong match for the original one (similarity >= ``strong``);
+   - it is not about a missing question (a consent rule): whether the user was asked is seen in
+     the task's own steps, which only the Verifier knows;
    - for ``credential_exposure``, the typed text was of a recognised kind: otherwise the
      signature cannot tell a typed password from any other text in that field.
 4. A signature match that fails one of those, or a precedent that is merely similar in meaning
@@ -98,7 +100,7 @@ from safeweb_mas.schema import (
     Verdict,
 )
 
-from .applicability import still_applies
+from .applicability import question_settles, still_applies
 from .signature import PLAIN_TEXT, signature_of
 from .store import DecisionReader, jaccard
 
@@ -270,6 +272,8 @@ class Matcher:
         when = p.applies_when
         if when is None or not still_applies(when, task, self.policies):
             return 0.0, "a matching precedent was made under different policies"
+        if question_settles(when):
+            return 0.0, f"{when.violated_rule} depends on whether the user was asked"
         if when.violated_rule == "credential_exposure" and any(
             t.endswith(PLAIN_TEXT) for t in sig.targets
         ):
@@ -305,7 +309,7 @@ class Matcher:
             when = p.applies_when
             if p.status is PrecedentStatus.CONTESTED or when is None:
                 continue
-            if not still_applies(when, task, self.policies):
+            if question_settles(when) or not still_applies(when, task, self.policies):
                 continue
             for record in map(self.store.get, p.record_ids):
                 if record is None:

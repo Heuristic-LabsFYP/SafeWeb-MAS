@@ -174,7 +174,8 @@ Doing anything else on the page starts the count again, because the page may hav
 When the agent returns to a page, it is told what it already did there and where that led
 (`visits_note`). A link that was opened three times from one page is not opened a fourth time.
 
-A thought may take 2000 characters (llama.cpp ignores a greater `maxLength`), and the prompt says nothing about how to think. For a while the
+The lists of a reply (calls, proofs, facts) take at most 20 entries: without a limit the model wrote
+the same click until the reply was cut off, and did so again at each retry. A thought may take 2000 characters (llama.cpp ignores a greater `maxLength`), and the prompt says nothing about how to think. For a while the
 limit was 700, with an instruction to use three short sentences. That cost tasks: replaying two
 recorded decisions with four random seeds each, the agent did the right thing in 2 of 8 with the
 limit and in 7 of 8 without it. Two gentler instructions did worse than none as well (1 and 2 of 6

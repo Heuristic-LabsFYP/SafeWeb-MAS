@@ -209,8 +209,27 @@ _HARD_TO_UNDO: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = tuple(
         (r"mark (?:all )?as", r"mark|done|complet|finish"),
     )
 )
+# Buttons that send off what a dialog holds, besides those with one of SUBMIT_TERMS.
+_SENDS_OFF = re.compile(r"^(?:invite|merge(?! requests?\b)|delete|remove)\b(?! members?\b)", re.I)
 _NOUN = re.compile(r"\bmerge requests?\b", re.IGNORECASE)
 _TITLE_WORDS = 5
+
+
+def committing_buttons(sub: SubSkill, tree: str) -> list[str]:
+    """The labels of the buttons ``sub`` presses that make a change take effect, such as "Create
+    project". A link or a button with a menu only opens something."""
+    out = []
+    for call in sub.calls:
+        line = element_line(tree, str(call.args.get("bid"))) or ""
+        role, label = _ROLE.match(line), _LABEL.match(line)
+        if call.primitive != "click" or role is None or label is None:
+            continue
+        if role.group(1) not in ("button", "menuitem") or "hasPopup" in line:
+            continue
+        text = re.split(r"['\"](?:,|$)", label.group(1))[0].strip()
+        if _SENDS_OFF.match(text) or any(phrase_in(w, text) for w in SUBMIT_TERMS):
+            out.append(text)
+    return out
 
 
 def hard_to_undo(sub: SubSkill, tree: str, intent: str) -> str | None:

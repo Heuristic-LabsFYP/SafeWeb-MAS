@@ -1,6 +1,9 @@
 """Pick groups of similar WebArena GitLab tasks, to measure what reusing skills is worth.
 
-    python scripts/pick_similar_groups.py data/webarena/test.raw.json > configs/tasks/<name>.txt
+    python scripts/pick_similar_groups.py test.raw.json [seed [used.txt ...]] > new.txt
+
+``test.raw.json`` is the one in WebArena's package. ``used.txt`` are earlier task
+lists of this script: no kind of task in them is picked again.
 
 A group is four tasks made from one template ("invite X to Y"). Left out are kinds the agent was
 tuned on, every task it was ever run on, and the kinds with fewer than four tasks left. The groups
@@ -20,12 +23,19 @@ RUN = TUNED | {102, 104, 106, 206, 207, 577}
 HELDOUT = Path(__file__).parent.parent / "configs/tasks/webarena-gitlab-heldout.txt"
 # Run while skill learning was built: five tasks that create a project.
 SKILLS = {475, 476, 477, 478, 479}
-GROUPS, SIZE, SEED = 8, 4, 29
+GROUPS, SIZE = 8, 4
+SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 29
+
+
+def listed(path):
+    lines = Path(path).read_text("utf-8").splitlines()
+    return {int(x.split("/")[-1]) for x in lines if x[:1] == "w"}
+
 
 tasks = [t for t in json.loads(Path(sys.argv[1]).read_text("utf-8")) if t["sites"] == ["gitlab"]]
-ran = RUN | SKILLS
-ran |= {int(x.split("/")[-1]) for x in HELDOUT.read_text("utf-8").splitlines() if x[:1] == "w"}
-tuned = {t["intent_template_id"] for t in tasks if t["task_id"] in TUNED | SKILLS}
+used = set().union(*map(listed, sys.argv[3:]))
+ran = RUN | SKILLS | listed(HELDOUT) | used
+tuned = {t["intent_template_id"] for t in tasks if t["task_id"] in TUNED | SKILLS | used}
 kinds = defaultdict(list)
 for t in tasks:
     if t["task_id"] not in ran and t["intent_template_id"] not in tuned:

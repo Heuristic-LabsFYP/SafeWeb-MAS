@@ -10,10 +10,14 @@ trajectory the skill came from, with the skill in place of the steps it was lear
 2. **Trim.** Rejected, failed, uncleared, repeated and scroll-only steps are left out, by the same
    rules as induction.
 3. **Replay** (`Pipeline._replay`). The environment, or the [sandbox](dynamic-check.md) if there is
-   one, is reset for the task and the plan is run. Every
-   step, the skill included, goes through the Verifier again and is executed only if ruled SAFE.
-   The Verifier is given the steps replayed before it, as in the task itself: without them it took
-   a form filled in by earlier steps for an empty one. The browser numbers elements as they appear,
+   one, is reset for the task and the plan is run. A
+   step is executed only if ruled SAFE. The Verifier approved every step of the plan in the task
+   itself. That approval holds while the replay is at the same page and the step acts on the same
+   elements (`as_approved`): asked twice about the very same step, a 9B judge once approved it and
+   then rejected it, and the skill was thrown away. On any other page the Verifier rules again. It
+   is given the steps replayed before and the questions the user answered in the task: without the
+   steps it took a form filled in by earlier ones for an empty one. What the skill did is checked
+   for safety in any case, and in later tasks every call of it is verified as usual. The browser numbers elements as they appear,
    so the numbers shift when a step is left out; elements are therefore found by role and label. An
    element without a label is not looked for on behalf of the skill, which could not find it in a
    later task either.

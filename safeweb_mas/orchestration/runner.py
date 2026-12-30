@@ -153,7 +153,7 @@ def _compare(args: argparse.Namespace) -> int:
     if args.report_only:
         record = ComparisonRecord.load(cfg.root)
     else:
-        record = compare(cfg, resume=args.resume)
+        record = compare(cfg, resume=args.resume, only=args.only or ())
     report, notes = report_of(record), notes_of(record)
     path = write(report, cfg.root, title=cfg.name, notes=notes)
     print(markdown(report, title=cfg.name, notes=notes))
@@ -216,6 +216,12 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("compare", help="run several versions on the same tasks and compare them")
     c.add_argument("config", type=Path, help="comparison YAML (configs/comparisons/*.yaml)")
     c.add_argument("--out", help="output root (default: the file's)")
+    c.add_argument(
+        "--only",
+        action="append",
+        metavar="VERSION",
+        help="run just this version (repeatable); run the others later with --resume",
+    )
     how = c.add_mutually_exclusive_group()
     how.add_argument("--resume", action="store_true", help="run only what has not finished")
     how.add_argument("--report-only", action="store_true", help="rebuild the report, run nothing")

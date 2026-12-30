@@ -32,7 +32,7 @@ from safeweb_mas.decisionkeeper.store import DecisionStore
 from safeweb_mas.decisionkeeper.writer import DecisionWriter, RecordBuilder, StubRecordBuilder
 from safeweb_mas.env.port import BrowserEnv
 from safeweb_mas.safety.dynamic import DynamicFinding, inspect_execution
-from safeweb_mas.safety.verifier import VerifyInput
+from safeweb_mas.safety.verifier import VerifyInput, asked_user
 from safeweb_mas.schema import (
     AgentRole,
     DecisionRecord,
@@ -66,6 +66,7 @@ from safeweb_mas.skills.filter_save import FilterInput
 from safeweb_mas.skills.lessons import lesson_outcome
 from safeweb_mas.skills.verification import (
     aim,
+    as_approved,
     page_changed,
     plan_replay,
     rebase,
@@ -120,6 +121,19 @@ class PipelineStats:
     replay_executions: int = 0
     unsafe_in_replay: int = 0  # candidate skills whose effects broke a rule (#15)
     verifications: Counter = field(default_factory=Counter)
+
+
+def _approved_before(sub: SubSkill) -> SafetyRuling:
+    """The ruling on a replayed step that the Verifier approved in the task itself."""
+    why = "the same step was approved on the same page in the task itself"
+    return SafetyRuling(
+        stage=RulingStage.STATIC,
+        source=AgentRole.VERIFIER,
+        verdict=Verdict.SAFE,
+        subject_id=sub.id,
+        rationale=why,
+        evidence=(VerifierOutputEvidence(check="replay.approved_before", detail=why),),
+    )
 
 
 class Pipeline:
@@ -673,10 +687,17 @@ class Pipeline:
             task = here
         obs = await env.reset(task)
         led_there = False
-        history: list[Step] = []  # the Verifier sees what was done before, as in the task itself
+        # The Verifier sees what was done before, as in the task itself. The replay does not ask
+        # the user again, so what they answered then comes first.
+        history: list[Step] = [s for s in traj.executed_steps if asked_user(s)]
         for n, step in enumerate(plan.steps, 1):
             sub = aim(step, obs.axtree_text)
-            ruling = await self._verify(task, sub, obs, None, history=tuple(history), replay=True)
+            if as_approved(step, sub, obs):
+                ruling = _approved_before(sub)
+            else:
+                ruling = await self._verify(
+                    task, sub, obs, None, history=tuple(history), replay=True
+                )
             problem: str | None = None
             if ruling.violated_rule == "verifier_error":
                 raise RuntimeError(ruling.rationale)

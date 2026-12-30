@@ -110,6 +110,8 @@ many of the calls each page takes.
   that opened one numbered item. A long label counts as the title of an item, unless it is on a
   button or a checkbox, or on a link that stays on the same page: those hold help text. Loops are cut out: coming back to a page, or clicking the same
   control again.
+- A chain never reaches across a step that was left out and that led on, such as one the post-hoc
+  review did not clear. Joined across it, the chain would go to a page that nothing in it opens.
 - A chain is offered where the elements of its first page are. When it is called, the Acting Agent
   proposes one page at a time (`_next_part`) without asking the model again. The Verifier rules on
   every page before it runs, on the page as it then is. If the next page does not fit, the chain

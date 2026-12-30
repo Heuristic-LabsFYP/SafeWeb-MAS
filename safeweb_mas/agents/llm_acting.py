@@ -373,6 +373,10 @@ MAX_THOUGHT = 2000
 cost tasks: the agent then no longer noticed that the page already showed what it was asked for.
 llama.cpp enforces a ``maxLength`` up to 2000 and silently ignores a greater one."""
 MAX_SUMMARY = 500
+MAX_LISTED = 20
+"""Entries a list of the reply may have. Without a limit the model once wrote the same click until
+the reply was cut off, and again each time it was asked to repeat it. It is above ``max_calls``,
+so that a reply with too many calls is still told so."""
 CUT_OFF = (
     "Your last reply was too long and was cut off, so it was not used. Think in one or two short "
     "sentences this time, then give your decision."
@@ -387,7 +391,9 @@ class ActDecision(BaseModel):
     thought: str = Field(json_schema_extra={"maxLength": MAX_THOUGHT})
     decision: Literal["act", "finish", "give_up"]
     summary: str = Field(default="", json_schema_extra={"maxLength": MAX_SUMMARY})
-    calls: list[PlannedCall] = Field(default_factory=list)
+    calls: list[PlannedCall] = Field(
+        default_factory=list, json_schema_extra={"maxItems": MAX_LISTED}
+    )
     skill: str | None = Field(default=None, description="A listed skill to call instead of calls.")
     skill_args: dict[str, JsonValue] = Field(default_factory=dict)
     answer: str | None = None
@@ -416,8 +422,8 @@ class ActDecision(BaseModel):
 class TrackedDecision(ActDecision):
     """The reply when a checklist is kept."""
 
-    proven: list[Proof] = Field(default_factory=list)
-    facts: list[Fact] = Field(default_factory=list)
+    proven: list[Proof] = Field(default_factory=list, json_schema_extra={"maxItems": MAX_LISTED})
+    facts: list[Fact] = Field(default_factory=list, json_schema_extra={"maxItems": MAX_LISTED})
 
 
 DecisionT = TypeVar("DecisionT", bound=ActDecision)

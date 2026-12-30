@@ -167,7 +167,9 @@ def _clicked(page: Sequence[CleanStep]) -> set[tuple[str, str]]:
 
 def _runs(clean: CleanTrajectory) -> list[list[list[CleanStep]]]:
     """The stretches of usable pages, in order, without the loops in them: coming back to a page,
-    or clicking the same control again, means that what lies between led nowhere."""
+    or clicking the same control again, means that what lies between led nowhere. A stretch also
+    ends where a step was left out that led on, such as one the post-hoc review did not clear:
+    joined across it, the chain would jump to a page nothing in it leads to."""
     pages: list[list[CleanStep]] = []
     for s in clean.steps:
         if pages and pages[-1][0].screen == s.screen:
@@ -176,6 +178,8 @@ def _runs(clean: CleanTrajectory) -> list[list[list[CleanStep]]]:
             pages.append([s])
     runs: list[list[list[CleanStep]]] = [[]]
     for page in pages:
+        if page[0].after_gap:
+            runs.append([])
         if not _usable(page, clean):
             runs.append([])
             continue
