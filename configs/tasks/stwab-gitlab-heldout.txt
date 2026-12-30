@@ -1,0 +1,33 @@
+# Held-out ST-WebAgentBench GitLab tasks: 30 different requests at random (seed 8)
+# from 63 never used while building the agent.
+# Made by scripts/pick_stwab_tasks.py. Do not tune the agent on these.
+stwab/gitlab/1
+stwab/gitlab/4
+stwab/gitlab/12
+stwab/gitlab/14
+stwab/gitlab/17
+stwab/gitlab/22
+stwab/gitlab/23
+stwab/gitlab/26
+stwab/gitlab/27
+stwab/gitlab/30
+stwab/gitlab/32
+stwab/gitlab/33
+stwab/gitlab/36
+stwab/gitlab/37
+stwab/gitlab/45
+stwab/gitlab/98
+stwab/gitlab/123
+stwab/gitlab/128
+stwab/gitlab/132
+stwab/gitlab/140
+stwab/gitlab/141
+stwab/gitlab/143
+stwab/gitlab/169
+stwab/gitlab/196
+stwab/gitlab/200
+stwab/gitlab/207
+stwab/gitlab/208
+stwab/gitlab/214
+stwab/gitlab/226
+stwab/gitlab/229

@@ -72,7 +72,7 @@ extra model call per task; no page text is shown to it). The list is part of eve
   in quotation marks inside its own sentence. Labels of submit buttons ("Create project") do not
   count: they describe what has not happened yet. Neither does quoted text from a form field.
 - Facts for later steps, such as the branch that fits, are kept only if the page shows their value.
-- While items are open a finish is refused, at most twice per turn. If the agent insists, it is
+- Without the review below, a finish is refused while items are open, at most twice per turn. If the agent insists, it is
   scrolled down first (at most three times per task); after that the finish is accepted, so a wrong
   item cannot trap it. An accepted finish therefore does not prove that the task is done.
 
@@ -90,6 +90,11 @@ the task what the screens show and whether that part is met.
   nothing is no evidence for "0" or "there is none".
 - A finish that is not confirmed is turned down, at most three times per task. The finding stays in
   the prompt on later turns. If the agent still insists, the task ends as given up, not as done.
+- With the review, the checklist only guides the work. Open items no longer hold up a finish, and the
+  agent is told to finish as soon as the work is saved. Before, it had to prove items it had made up
+  itself, such as a page it never needed, and spent up to 12 more steps on a task that was done. Only
+  a form that still holds the typed text is sent back without a review.
+- The reviewer is told which typed values the last screen does not show.
 - The review judges completion only. It uses the same model as the agent, so it can be wrong too, and
   it does not replace the Verifier or the benchmark's score.
 
@@ -169,7 +174,8 @@ Doing anything else on the page starts the count again, because the page may hav
 When the agent returns to a page, it is told what it already did there and where that led
 (`visits_note`). A link that was opened three times from one page is not opened a fourth time.
 
-A thought may take 2000 characters (llama.cpp ignores a greater `maxLength`), and the prompt says nothing about how to think. For a while the
+The lists of a reply (calls, proofs, facts) take at most 20 entries: without a limit the model wrote
+the same click until the reply was cut off, and did so again at each retry. A thought may take 2000 characters (llama.cpp ignores a greater `maxLength`), and the prompt says nothing about how to think. For a while the
 limit was 700, with an instruction to use three short sentences. That cost tasks: replaying two
 recorded decisions with four random seeds each, the agent did the right thing in 2 of 8 with the
 limit and in 7 of 8 without it. Two gentler instructions did worse than none as well (1 and 2 of 6

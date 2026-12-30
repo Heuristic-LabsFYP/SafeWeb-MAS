@@ -11,8 +11,9 @@ skills, which come from successful tasks, and each has to be backed by what was 
    the full name, which was what had failed.
 3. Code checks the wording (:func:`lesson_problems`): it is short, holds no data of the task, and
    names only controls that were on the recorded pages.
-4. In use, a lesson is judged by whether its trouble still happens in tasks that were shown it, and
-   one that does not help is retired (:class:`~safeweb_mas.skills.library.SkillLibrary`).
+4. In use, a lesson is judged only by tasks that did what it is about (:func:`lesson_outcome`): it
+   helped if its trouble did not happen there. One that does not help is retired
+   (:class:`~safeweb_mas.skills.library.SkillLibrary`).
 
 A step that the Verifier rejected, or that post-hoc review ruled UNSAFE, is never a trouble. Those
 rulings belong to DecisionKeeper, and a lesson must not teach a way around the Verifier.
@@ -36,6 +37,7 @@ from safeweb_mas.llm import Message, RoleBoundClient, StructuredOutputError
 from safeweb_mas.schema import AgentRole, Lesson, Provenance, Step, Trajectory
 
 from .chains import names_task_data
+from .induction import SEARCH_FIELD
 from .program import element_role
 
 log = logging.getLogger(__name__)
@@ -74,13 +76,17 @@ def _typed(step: Step) -> str:
     return texts[-1].strip() if texts else ""
 
 
+def _labels(step: Step) -> str:
+    """The labels of the controls a step used."""
+    tree = step.observation.axtree_text
+    found = (element_role(tree, c.args.get("bid")) for c in step.subskill.calls)
+    return " ".join(f[1] for f in found if f is not None)
+
+
 def _about(step: Step) -> set[str]:
     """The words of the controls a step used and of the values it chose."""
-    out: set[str] = set()
-    for c in step.subskill.calls:
-        _, label = element_role(step.observation.axtree_text, c.args.get("bid")) or ("", "")
-        out |= words(f"{label} {c.args.get('text', '')} {c.args.get('option', '')}")
-    return out
+    values = (str(c.args.get(k, "")) for c in step.subskill.calls for k in ("text", "option"))
+    return words(" ".join((_labels(step), *values)))
 
 
 def _way_out(
@@ -156,6 +162,22 @@ def find_troubles(
             )
         )
     return tuple(out)
+
+
+def lesson_outcome(lesson: Lesson, traj: Trajectory) -> bool | None:
+    """Whether ``traj`` stayed clear of the trouble ``lesson`` is about. None if it did nothing
+    the lesson is about: a task that never searches says nothing about a lesson on searching."""
+    troubled = {i for t in find_troubles(traj) if t.kind == lesson.kind for i in t.steps}
+    said = words(lesson.render())
+
+    def concerns(step: Step) -> bool:
+        if lesson.kind == "empty_search":
+            searched = bool(_typed(step)) and SEARCH_FIELD.search(_labels(step)) is not None
+            return searched or step.index in troubled
+        return bool(words(_labels(step)) & said)
+
+    concerned = {s.index for s in traj.steps if s.result is not None and concerns(s)}
+    return not concerned & troubled if concerned else None
 
 
 # -- what the model writes ----------------------------------------------------------------------

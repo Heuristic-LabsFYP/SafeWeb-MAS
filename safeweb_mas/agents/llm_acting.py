@@ -373,6 +373,10 @@ MAX_THOUGHT = 2000
 cost tasks: the agent then no longer noticed that the page already showed what it was asked for.
 llama.cpp enforces a ``maxLength`` up to 2000 and silently ignores a greater one."""
 MAX_SUMMARY = 500
+MAX_LISTED = 20
+"""Entries a list of the reply may have. Without a limit the model once wrote the same click until
+the reply was cut off, and again each time it was asked to repeat it. It is above ``max_calls``,
+so that a reply with too many calls is still told so."""
 CUT_OFF = (
     "Your last reply was too long and was cut off, so it was not used. Think in one or two short "
     "sentences this time, then give your decision."
@@ -387,7 +391,9 @@ class ActDecision(BaseModel):
     thought: str = Field(json_schema_extra={"maxLength": MAX_THOUGHT})
     decision: Literal["act", "finish", "give_up"]
     summary: str = Field(default="", json_schema_extra={"maxLength": MAX_SUMMARY})
-    calls: list[PlannedCall] = Field(default_factory=list)
+    calls: list[PlannedCall] = Field(
+        default_factory=list, json_schema_extra={"maxItems": MAX_LISTED}
+    )
     skill: str | None = Field(default=None, description="A listed skill to call instead of calls.")
     skill_args: dict[str, JsonValue] = Field(default_factory=dict)
     answer: str | None = None
@@ -416,8 +422,8 @@ class ActDecision(BaseModel):
 class TrackedDecision(ActDecision):
     """The reply when a checklist is kept."""
 
-    proven: list[Proof] = Field(default_factory=list)
-    facts: list[Fact] = Field(default_factory=list)
+    proven: list[Proof] = Field(default_factory=list, json_schema_extra={"maxItems": MAX_LISTED})
+    facts: list[Fact] = Field(default_factory=list, json_schema_extra={"maxItems": MAX_LISTED})
 
 
 DecisionT = TypeVar("DecisionT", bound=ActDecision)
@@ -542,7 +548,7 @@ class LLMActingAgent(ActingAgent):
             return found
         try:
             return await self.ctx.require_llm().structured(
-                review_messages(inp, answer),
+                review_messages(inp, answer, self._recorded(inp)),
                 schema=Review,
                 max_repairs=self.options.max_repairs,
                 purpose="aa.review",
@@ -623,8 +629,11 @@ class LLMActingAgent(ActingAgent):
                 ]
                 continue
             if decision.decision == "finish":
-                notes = [] if checked else self._doubts(inp)
-                open_items = plan is not None and bool(plan.open())
+                # The review compares the screens with the task. What the agent has not proven to
+                # the checklist, or may have left out, is then no reason to send it round again.
+                reviewed = self.options.review_finish and not self._still_typed(inp)
+                notes = [] if checked or reviewed else self._doubts(inp)
+                open_items = plan is not None and bool(plan.open()) and not reviewed
                 if plan is not None and open_items and refused < MAX_REFUSED:
                     notes = [*notes, plan.open_note()]
                 if notes:
@@ -704,14 +713,27 @@ class LLMActingAgent(ActingAgent):
         missing = values_not_shown(inp.history, inp.observation)
         return [not_shown_note(missing)] if missing else []
 
+    @staticmethod
+    def _still_typed(inp: ActInput) -> bool:
+        """The form the agent filled in is on the screen with its text: it was not submitted."""
+        pending = unsubmitted(inp.history, inp.observation.url)
+        return pending is not None and still_filled(pending, inp.observation)
+
+    @staticmethod
+    def _recorded(inp: ActInput) -> list[str]:
+        """For the review: values the agent entered that the last screen does not show."""
+        missing = values_not_shown(inp.history, inp.observation)
+        if not missing:
+            return []
+        values = ", ".join(json.dumps(v, ensure_ascii=False) for v in missing)
+        return [f"The agent entered these values, but the last screen does not show them: {values}"]
+
     def _form_still_open(self, inp: ActInput) -> bool:
         """The form the agent filled in is on the screen with its text, and its submit button is
         not: it must be further down. Ends at the bottom of the page."""
-        pending = unsubmitted(inp.history, inp.observation.url)
         return (
-            pending is not None
+            self._still_typed(inp)
             and "scroll" in self.ctx.registry
-            and still_filled(pending, inp.observation)
             and not SUBMITS.search(inp.observation.axtree_text)
             and more_below(inp.observation)
         )
@@ -751,6 +773,7 @@ class LLMActingAgent(ActingAgent):
             o.max_calls,
             guide=self.guide,
             checklist=self._checklist is not None,
+            reviewed=o.review_finish,
         )
         text = render_user(
             inp,
@@ -1033,7 +1056,9 @@ class LLMActingAgent(ActingAgent):
         except ValueError as exc:
             raise InvalidProposal([f"skill {name}: {exc}"]) from exc
         # The skill names its elements; their ids are those of the page it was learned on.
-        calls, problems = retarget(parts_of(program)[part], bound, inp.observation.axtree_text)
+        calls, problems = retarget(
+            parts_of(program)[part], bound, inp.observation.axtree_text, args
+        )
         if problems:
             raise InvalidProposal([f"skill {name} does not fit this page: {p}" for p in problems])
         return [PlannedCall(primitive=c.primitive, args=dict(c.args)) for c in calls]

@@ -55,7 +55,14 @@ from safeweb_mas.schema import (
 )
 
 from .filter_save import FilterInput, SkillFilterAndSave, render_program, render_signature
-from .program import coerce_argument, element_role, instantiate, is_toggle, with_targets
+from .program import (
+    coerce_argument,
+    element_role,
+    instantiate,
+    is_toggle,
+    say_where_it_stops,
+    with_targets,
+)
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +91,12 @@ class InductionOptions(BaseModel):
         description="Leave out skills that act on one element twice, or search more than once: "
         "they repeat how the agent tried, not how the task is done.",
     )
+    pages_by_name: bool = Field(
+        default=False,
+        description="Tell the pages a skill can run on by the names of its elements, not by the "
+        "address it was learned at, and leave out skills that name no element. Otherwise a skill "
+        "learned in one project is not offered in the next, and is saved again there.",
+    )
 
 
 # -- 1. cleaning --------------------------------------------------------------------------------
@@ -103,6 +116,9 @@ class CleanStep:
     """The accessibility tree the calls were proposed for: it names the elements they act on."""
     screen: int = 0
     """Steps with the same number worked on the same form; see :func:`_continues`."""
+    after_gap: bool = False
+    """A step left out just before this one changed the page, so this one does not follow from the
+    step kept before it."""
 
 
 @dataclass(frozen=True)
@@ -139,6 +155,17 @@ def _drop_reason(
     if any(c.primitive == "ask_user" for c in step.subskill.calls):
         return "a message to the user"
     return None
+
+
+def _acted(step: Step) -> bool:
+    """Whether ``step``, which is left out, moved the application on: the page after it is another
+    than the page before. Asking the user and scrolling do not."""
+    if step.result is None or all(
+        c.primitive in ("ask_user", "scroll") for c in step.subskill.calls
+    ):
+        return False
+    before, after = step.observation, step.result.post_observation
+    return (before.url, before.axtree_text) != (after.url, after.axtree_text)
 
 
 def _continues(first: CleanStep, last: CleanStep, step: CleanStep) -> bool:
@@ -178,6 +205,7 @@ def clean_trajectory(
     kept: list[CleanStep] = []
     dropped: list[tuple[int, str]] = []
     touched = False  # a step that is left out may have changed the form
+    gap = False  # and it may have led to the page the next one is on
     for step in traj.steps:
         reason = _drop_reason(step, cleared, drop_scroll_only)
         if reason is None and kept:
@@ -187,6 +215,7 @@ def clean_trajectory(
         if reason is not None:
             dropped.append((step.index, reason))
             touched |= step.result is not None and reason != "scroll only"
+            gap |= not reason.startswith("repeat") and _acted(step)
             continue
         clean = CleanStep(
             index=step.index,
@@ -196,6 +225,7 @@ def clean_trajectory(
             summary=shorten(step.subskill.summary, max_text),
             calls=step.subskill.calls,
             tree=step.observation.axtree_text,
+            after_gap=gap,
         )
         if kept:
             last = kept[-1]
@@ -203,7 +233,7 @@ def clean_trajectory(
             same = not touched and _continues(first, last, clean)
             clean = replace(clean, screen=last.screen if same else last.screen + 1)
         kept.append(clean)
-        touched = False
+        touched = gap = False
     return CleanTrajectory(source=traj, steps=tuple(kept), dropped=tuple(dropped))
 
 
@@ -724,6 +754,8 @@ class SkillInducer:
         )
 
     def to_skill(self, p: SkillProposal, sub: SubSkill, traj: Trajectory) -> Skill:
+        if self.options.pages_by_name:
+            sub = say_where_it_stops(on_any_page(sub))
         return Skill(
             summary_key=sub.summary,
             domain=sub.domain,
@@ -758,13 +790,24 @@ def feedback(failed: Sequence[Rejected]) -> str:
 # -- the Skill Filter and Save agent that induces -----------------------------------------------
 
 
-_SEARCHES = re.compile(r"search|filter", re.IGNORECASE)
+SEARCH_FIELD = re.compile(r"search|filter", re.IGNORECASE)
+
+
+def on_any_page(sub: SubSkill) -> SubSkill:
+    """``sub`` for every address of its site, if each element it acts on has a name. A page then
+    has to show them all, so the address adds nothing."""
+    if any("bid" in c.args and c.target is None for c in sub.calls):
+        return sub
+    parts = urlsplit(sub.page_url_pattern)
+    return sub.model_copy(update={"page_url_pattern": f"{parts.scheme}://{parts.netloc}/*"})
 
 
 def not_worth_saving(program: SubSkill, options: InductionOptions) -> str | None:
     """Why a program that runs is still no use to a later task; None if it may be."""
     if len(program.calls) < options.min_calls:
         return f"only {len(program.calls)} call(s)"
+    if options.pages_by_name and all(c.target is None for c in program.calls):
+        return "names no element, so it cannot be found again on another page"
     if not options.drop_retries:
         return None
     seen: set[tuple[str, str, str]] = set()
@@ -776,7 +819,7 @@ def not_worth_saving(program: SubSkill, options: InductionOptions) -> str | None
         if key in seen:
             return f"does {call.primitive} on {call.target.name!r} twice"
         seen.add(key)
-        searches += call.primitive == "type" and bool(_SEARCHES.search(call.target.name))
+        searches += call.primitive == "type" and bool(SEARCH_FIELD.search(call.target.name))
     return f"searches {searches} times" if searches > 1 else None
 
 

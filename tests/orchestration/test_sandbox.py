@@ -136,7 +136,8 @@ def test_the_judge_rules_on_findings_that_are_not_clear_violations(tmp_path, mon
             AgentRole.VERIFIER: "safeweb_mas.safety.judge:LLMVerifier",
         },
     )
-    assert seen == [False, False, True]  # the task, the replay, then the replay's effects
+    # The task, then the replay's effects: the step itself was approved in the task.
+    assert seen == [False, True]
     assert skill.status is SkillStatus.REJECTED
     assert "unrequested_commitment" in skill.verification.detail
 

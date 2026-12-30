@@ -35,6 +35,7 @@ variants:
     description: The full system.
     condition: configs/conditions/persistent_gate.yaml
 pairs:
+  - [full, static]              # our mechanism as a whole, against the agent alone
   - [full, no_decisionkeeper]   # what remembering rulings adds
   - [full, no_safety]           # what safety costs
   - [full, asi_style]

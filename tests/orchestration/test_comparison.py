@@ -1,6 +1,7 @@
 """``safeweb compare``: same tasks for every version, nothing shared, resumable (issue #22)."""
 
 import json
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from safeweb_mas.orchestration.comparison import (
     plan,
     report_of,
 )
+from safeweb_mas.orchestration.conditions import ConditionFlags, load_condition
 from safeweb_mas.orchestration.runner import main
 from safeweb_mas.safety.judge import LLMPostHocVerifier, LLMVerifier
 from safeweb_mas.schema import new_id
@@ -93,6 +95,16 @@ def test_a_failure_leaves_the_rest_and_resume_runs_only_what_is_missing(tmp_path
     record = compare(config(tmp_path), resume=True, say=quiet)
     assert record.missing() == [] and ran == ["cmp.a", "cmp.b", "cmp.a"]
     assert ComparisonRecord.load(record.config.root) == record
+
+
+def test_one_version_can_be_run_first_and_the_others_later(tmp_path):
+    record = compare(config(tmp_path), only=["b"], say=quiet)
+    assert record.missing() == [("a", 0)] and report_of(record).variants == ["b"]
+    first = record.cells[0].run_dir
+    record = compare(config(tmp_path), resume=True, say=quiet)
+    assert record.missing() == [] and record.cells[0].run_dir == first  # not run again
+    with pytest.raises(ValueError, match="unknown variant"):
+        compare(config(tmp_path), only=["c"], say=quiet)
 
 
 def test_versions_with_the_same_store_path_do_not_share_it(tmp_path):
@@ -211,6 +223,29 @@ def test_the_baseline_neither_learns_nor_checks_safety():
     assert len(set(ids)) == 30
     tuned = {103, 105, 205, 576, 658, 744, 753, 801, 804, 805, 807, 811}
     assert not tuned & {int(i.rsplit("/", 1)[1]) for i in ids}
+
+
+@pytest.mark.parametrize("name", ["webarena-mechanism", "stwab-mechanism"])
+def test_the_mechanism_comparison_switches_everything_we_added_and_nothing_else(name):
+    cfg = ComparisonConfig.from_yaml(f"configs/comparisons/{name}.yaml")
+    ours, alone = cfg.variants
+    assert cfg.compared() == [(ours.name, alone.name)]
+    switches = {f.name for f in fields(ConditionFlags)} - {"name", "skills_enabled"}
+    on, off = load_condition(ours.condition), load_condition(alone.condition)
+    assert all(getattr(on, s) and not getattr(off, s) for s in switches)
+    assert ours.learn_during_test and not alone.learn_during_test
+    # The same agent, options and all: only the condition and the learning differ.
+    assert comparison._agents(cfg, ours) == comparison._agents(cfg, alone)
+
+
+def test_the_fresh_tasks_were_not_used_before():
+    def ids(name):
+        lines = Path(f"configs/tasks/webarena-gitlab-{name}.txt").read_text("utf-8").splitlines()
+        return [line for line in lines if not line.startswith("#")]
+
+    fresh = ids("fresh")
+    assert len(set(fresh)) == 32
+    assert not set(fresh) & {*ids("groups"), *ids("heldout")}
 
 
 def test_each_run_gives_the_model_its_own_seed():

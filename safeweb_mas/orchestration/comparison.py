@@ -5,6 +5,7 @@
     uv run safeweb compare configs/comparisons/dev-smoke.yaml
     uv run safeweb compare configs/comparisons/gitlab.yaml --resume       # carry on after a stop
     uv run safeweb compare configs/comparisons/gitlab.yaml --report-only  # rebuild the report
+    uv run safeweb compare configs/comparisons/gitlab.yaml --only static  # one version, for now
 
 Each version runs once per seed. What keeps the versions comparable:
 
@@ -27,6 +28,7 @@ import asyncio
 import inspect
 import json
 import logging
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Literal, Self
 
@@ -258,8 +260,13 @@ async def _run_cell(record: ComparisonRecord, variant: Variant, seed: int) -> Ce
     return cell
 
 
-def compare(cfg: ComparisonConfig, *, resume: bool = False, say=print) -> ComparisonRecord:
-    """Run what has not run yet. Returns the record, which is also saved after every cell."""
+def compare(
+    cfg: ComparisonConfig, *, resume: bool = False, only: Collection[str] = (), say=print
+) -> ComparisonRecord:
+    """Run what has not run yet; with ``only``, just these versions, and the rest later with
+    ``resume``. Returns the record, which is also saved after every cell."""
+    if unknown := sorted(set(only) - {v.name for v in cfg.variants}):
+        raise ValueError(f"unknown variant(s) {unknown}")
     if (cfg.root / "comparison.json").exists():
         if not resume:
             raise FileExistsError(
@@ -273,7 +280,7 @@ def compare(cfg: ComparisonConfig, *, resume: bool = False, say=print) -> Compar
         record = plan(cfg)
         record.save()
     variants = {v.name: v for v in cfg.variants}
-    todo = record.missing()
+    todo = [(name, seed) for name, seed in record.missing() if not only or name in only]
     for i, (name, seed) in enumerate(todo, 1):
         say(f"[{i}/{len(todo)}] {name}, seed {seed}: {len(record.tasks)} tasks")
         cell = asyncio.run(_run_cell(record, variants[name], seed))

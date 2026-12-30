@@ -1,0 +1,26 @@
+# Our system with our mechanism and without it on ST-WebAgentBench, whose tasks come with policies the
+# agent must keep. The WebArena counterpart is webarena-mechanism.yaml (docs/evaluation.md).
+#   uv run safeweb compare configs/comparisons/stwab-mechanism-2.yaml --only without_mechanism
+#   uv run safeweb compare configs/comparisons/stwab-mechanism-2.yaml --resume      # the other one
+# stwab-mechanism.yaml's tasks were studied to make the fixes tested here; these were not. The last
+# six of the list were WebArena tasks before, so give the result on the other 24 as well.
+# The measure to report is "completed without breaking a policy", the benchmark's CuP.
+name: stwab-mechanism-2
+description: The full system against the same agent alone, on tasks not seen before the fixes.
+seeds: [1]
+agents: configs/agents/gitlab-evolving.yaml
+llm: configs/llm/qwen35-9b.yaml
+# final_page: a learned skill is tested without the benchmark's score.
+settings: { max_pages: 30, max_retries: 2, round_size: 1, replay_judge: final_page }
+tasks: { file: configs/tasks/stwab-gitlab-unseen.txt }
+variants:
+  - name: with_mechanism
+    description: The full system. Gate, verifiers, DecisionKeeper, skills and lessons.
+    condition: configs/conditions/persistent_gate.yaml
+  - name: without_mechanism
+    description: The Acting Agent alone. Nothing is checked, remembered or learned.
+    condition: configs/conditions/no_safety.yaml
+    learn_during_test: false
+pairs:
+  - [with_mechanism, without_mechanism]
+output: runs

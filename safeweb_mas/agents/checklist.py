@@ -38,6 +38,7 @@ be visible in the application when the task is done, in the order they are reach
 - If something is created, changed or added, the last item is that the form was submitted and the
   application shows the saved result.
 - If the task asks for information or a list, the last item is that the page showing it is open.
+- Leave out the way there: no items for menus, tabs, forms or other pages to pass through.
 - Add nothing the task does not ask for, and do not guess names, addresses or button labels. If
   the task only describes something ("the branch that adds dark mode"), write that it was found,
   not a name for it.
@@ -56,7 +57,12 @@ Checklist:
 - When you find a fact a later step needs (the branch that fits, a user name, a label), add it to
   "facts" with a name and the value copied exactly from the page. You will not see this page again
   unless you return to it.
-- Do not reply "finish" while an item is open."""
+"""
+UNTIL_PROVEN = '- Do not reply "finish" while an item is open.'
+UNTIL_DONE = """\
+- When everything the task asks for is done and saved, reply "finish" at once, also if an item is
+  still open. Do not scroll or open pages only to check your work: a separate check compares the
+  screens with the task, and you are told if something is missing or not shown."""
 
 
 class Plan(BaseModel):

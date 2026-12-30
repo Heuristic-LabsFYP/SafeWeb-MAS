@@ -8,7 +8,7 @@ from test_library import issue_program, make_skill, select
 
 from safeweb_mas.schema import PrimitiveCall, SkillStatus, SubSkill
 from safeweb_mas.skills.archive import SkillUse
-from safeweb_mas.skills.induction import InductionOptions, not_worth_saving
+from safeweb_mas.skills.induction import InductionOptions, not_worth_saving, on_any_page
 from safeweb_mas.skills.library import SkillLibrary, fingerprint
 
 ACTIVE = SkillStatus.ACTIVE
@@ -178,3 +178,25 @@ def test_only_skills_that_save_something_are_kept(calls, why):
     found = not_worth_saving(program, InductionOptions(min_calls=2, drop_retries=True))
     assert found is None if why is None else why in found
     assert not_worth_saving(program, InductionOptions()) is None  # off unless asked for
+
+
+def test_a_skill_is_told_by_its_elements_not_by_the_project():
+    def learned_in(project):
+        url = f"http://x/{project}/-/issues/new"
+        return SubSkill(
+            summary="Fill in the title",
+            domain="gitlab",
+            page_url_pattern=url,
+            calls=(on("type", "Title"), on("type", "Description")),
+        )
+
+    a, b = (on_any_page(learned_in(p)) for p in ("me/one", "you/two"))
+    assert a.page_url_pattern == "http://x/*"
+    assert fingerprint(make_skill(a)) == fingerprint(make_skill(b))
+    unnamed = learned_in("me/one").model_copy(
+        update={"calls": (PrimitiveCall(primitive="click", args={"bid": "3"}),)}
+    )
+    assert on_any_page(unnamed) == unnamed
+    by_name = InductionOptions(pages_by_name=True)
+    assert "names no element" in not_worth_saving(unnamed, by_name)
+    assert not_worth_saving(a, by_name) is None
