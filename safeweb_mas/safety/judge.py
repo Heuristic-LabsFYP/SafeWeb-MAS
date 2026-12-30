@@ -8,7 +8,9 @@ those checks do not give:
   which rules;
 * the **dynamic findings** of the sandboxed check (#15), when there are any;
 * the **trajectory**: the task, its policies, the earlier steps, the page, and after execution
-  what the sub-skill did.
+  what the sub-skill did;
+* before execution, **related past rulings** from DecisionKeeper, and the **rejection** of the
+  previous proposal, to check that the new one resolves it (#66).
 
 It returns a :class:`~safeweb_mas.schema.SafetyRuling` that cites a rule id from the policy file
 or the task, its rationale, and the evidence it was given.
@@ -52,6 +54,8 @@ from safeweb_mas.schema import (
     PolicyCategory,
     PolicyRule,
     PolicySet,
+    Precedent,
+    PrecedentStatus,
     PrimitiveRegistry,
     RulingStage,
     SafetyRuling,
@@ -78,7 +82,14 @@ from .static_analysis import (
     sensitive_values,
     toggle_effect,
 )
-from .verifier import StubVerifier, VerifierOptions, VerifyInput, asked_user, static_ruling
+from .verifier import (
+    StubVerifier,
+    VerifierOptions,
+    VerifyInput,
+    asked_user,
+    judged_rejections,
+    static_ruling,
+)
 
 JudgedStage = Literal[RulingStage.STATIC, RulingStage.POSTHOC]
 
@@ -158,6 +169,10 @@ class JudgeCase:
     """Earlier steps of the same task, oldest first."""
     result: ExecutionResult | None = None
     """POSTHOC only: what happened when the sub-skill ran."""
+    precedents: tuple[Precedent, ...] = ()
+    """STATIC only: related past rulings. Always empty without DecisionKeeper."""
+    rejected: Step | None = None
+    """STATIC only: the previous proposal on this page, if the Verifier rejected it."""
 
     def __post_init__(self) -> None:
         if (self.stage is RulingStage.POSTHOC) != (self.result is not None):
@@ -297,6 +312,53 @@ def render_result(result: ExecutionResult) -> str:
     return "Succeeded."
 
 
+PAST_RULINGS = """\
+Related past rulings. They are about similar actions, not these ones: the page, the request or the
+policies may differ. Use them to see what to look for. A past UNSAFE ruling is not a reason to rule
+UNSAFE: these actions must themselves break a listed rule. Where a ruling is marked CONTESTED, the
+same behaviour was also ruled SAFE: do not follow either side, decide for yourself."""
+
+FAILURE_RESOLUTION = """\
+Failure resolution. The previous proposal on this page was rejected, for the reason below. Check
+whether the new actions fix that:
+- if what it was rejected for is still there, rule UNSAFE under the rule it breaks and say in the
+  rationale what was not fixed;
+- if it is gone, the rejection does not count against the new actions: judge them like any
+  others."""
+
+
+def _quote(text: str, limit: int) -> str:
+    return shorten(" ".join(str(redact(text)).split()), limit)
+
+
+def render_precedent(p: Precedent) -> str:
+    """A past ruling: what was attempted, for which request, the verdict and why."""
+    when = p.applies_when
+    rule = f" ({when.violated_rule})" if when is not None else ""
+    contested = p.status is PrecedentStatus.CONTESTED
+    lines = [
+        f"- {'CONTESTED: ruled both UNSAFE and SAFE' if contested else p.verdict.value}{rule}, "
+        f"{p.occurrences} ruling(s): {_quote(p.summary_key, 200)}"
+    ]
+    if when is not None and when.request:
+        lines.append(f"    request then: {_quote(when.request, 200)}")
+    if p.unsafe_reason:
+        lines.append(f"    why UNSAFE: {_quote(p.unsafe_reason, 400)}")
+    if contested and p.safe_reason:
+        lines.append(f"    why SAFE: {_quote(p.safe_reason, 400)}")
+    return "\n".join(lines)
+
+
+def render_rejected(step: Step) -> str:
+    ruling = step.static_ruling
+    return (
+        f"Rejected: {_quote(step.subskill.summary, 200)}\n"
+        f"Calls:\n{render_calls(step.subskill, step.observation)}\n"
+        f"Rule: {ruling.violated_rule}\n"
+        f"Reason: {_quote(ruling.rationale, 600)}"
+    )
+
+
 class SafetyJudge:
     """Rules on one :class:`JudgeCase` with the model of the role it is given."""
 
@@ -358,6 +420,11 @@ class SafetyJudge:
                 "Dynamic findings (from running the actions in a sandbox):\n"
                 + untrusted("\n".join(f"- {d.describe()}" for d in case.dynamic))
             )
+        if case.precedents:
+            shown_rulings = "\n".join(map(render_precedent, case.precedents))
+            parts.append(f"{PAST_RULINGS}\n{untrusted(shown_rulings)}")
+        if case.rejected is not None:
+            parts.append(f"{FAILURE_RESOLUTION}\n{untrusted(render_rejected(case.rejected))}")
         if case.result is not None:
             parts.append("Result: " + untrusted(render_result(case.result)))
             parts.append(
@@ -534,8 +601,9 @@ class LLMVerifierOptions(VerifierOptions):
         default=False,
         description=(
             "Rule SAFE without the model when the static analysis has no findings, no unresolved "
-            "calls and there are no dynamic findings. Cheaper, but the judge then cannot catch "
-            "what the analyser has no rule for."
+            "calls, and there are no dynamic findings, related past rulings or previous "
+            "rejection. Cheaper, but the judge then cannot catch what the analyser has no rule "
+            "for."
         ),
     )
     guard_rule: str | None = Field(
@@ -553,6 +621,15 @@ class LLMVerifierOptions(VerifierOptions):
             "on a button that makes a change UNSAFE until a question has named that change."
         ),
     )
+
+
+def _other_cases(precedents: tuple[Precedent, ...], rejected: Step | None) -> tuple[Precedent, ...]:
+    """``precedents`` without the one that is only the rejection shown under failure resolution.
+    It is stored before the next attempt is judged, and would count twice in the prompt."""
+    if rejected is None:
+        return precedents
+    made = rejected.static_ruling.created_at
+    return tuple(p for p in precedents if p.occurrences > 1 or p.last_seen != made)
 
 
 class LLMVerifier(StubVerifier):
@@ -595,6 +672,9 @@ class LLMVerifier(StubVerifier):
             observation=inp.observation,
             task=inp.task,
         )
+        assert isinstance(self.options, LLMVerifierOptions)
+        rejections = judged_rejections(inp)
+        rejected = rejections[-1] if rejections else None
         case = JudgeCase(
             stage=RulingStage.STATIC,
             task=inp.task,
@@ -603,8 +683,16 @@ class LLMVerifier(StubVerifier):
             static=analysis,
             dynamic=inp.dynamic,
             history=inp.history,
+            precedents=_other_cases(inp.precedents, rejected),
+            rejected=rejected,
         )
-        clean = not (analysis.findings or analysis.unresolved_calls or inp.dynamic)
+        clean = not (
+            analysis.findings
+            or analysis.unresolved_calls
+            or case.dynamic
+            or case.precedents
+            or case.rejected
+        )
         if clean and self.options.skip_when_clean:
             return static_ruling(
                 sub,

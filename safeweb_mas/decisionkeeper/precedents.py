@@ -212,6 +212,7 @@ def _precedent(
     members = sorted(fresh or members, key=lambda r: (r.created_at, str(r.record_id)))
     latest = members[-1]
     unsafe = [r for r in members if r.verdict is Verdict.UNSAFE]
+    safe = [r for r in members if r.verdict is Verdict.SAFE]
     if not fresh:
         status = PrecedentStatus.REVOKED
     elif unsafe and len(unsafe) < len(members):
@@ -233,4 +234,6 @@ def _precedent(
         first_seen=members[0].created_at,
         last_seen=latest.created_at,
         linked_skill_ids=tuple(sorted({s for r in members for s in r.linked_skill_ids}, key=str)),
+        unsafe_reason=unsafe[-1].reasoning if unsafe else None,
+        safe_reason=safe[-1].reasoning if safe else None,
     )

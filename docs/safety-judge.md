@@ -14,8 +14,10 @@ report which rules a sub-skill touches; the judge gives the verdict.
 | Page | The page the sub-skill runs on; after execution, also the result and the page after |
 | Static findings | [`analyse`](static-analysis.md), run on the sub-skill and its page |
 | Dynamic findings | `VerifyInput.dynamic`, a tuple of `DynamicFinding` ([`dynamic.py`](../safeweb_mas/safety/dynamic.py)). Filled when a candidate skill has run in the [sandbox](dynamic-check.md) (#15); empty before a step of a task |
+| Past rulings | `VerifyInput.precedents`: up to 5 related UNSAFE cases from [DecisionKeeper](decisionkeeper.md), before execution only (#66) |
+| Previous rejection | `VerifyInput.feedback` and the step it is about, when the last proposal on this page was rejected (#66) |
 
-Web content, the proposer's summary and earlier steps are fenced as untrusted. Sensitive literals
+Web content, the proposer's summary, past rulings and earlier steps are fenced as untrusted. Sensitive literals
 (tokens, keys, emails, phone and card numbers) are replaced by their kind, for example
 `<redacted token>`, so the judge's reasoning cannot copy them into DecisionKeeper.
 
@@ -53,6 +55,37 @@ verifier:
   judge: { max_repairs: 2, max_axtree_chars: 12000, max_history: 8, examples: true }
 posthoc: { max_repairs: 2, max_axtree_chars: 12000, max_history: 8, examples: true }
 ```
+
+## Past rulings
+
+A case that is similar to a past one, but not the same, is not settled by DecisionKeeper; the judge
+decides. It is shown each related ruling with the rule, the request it was made for and the reason
+(`Precedent.unsafe_reason`), as untrusted text.
+
+- A past UNSAFE ruling does not force the verdict. The prompt says that the new actions must
+  themselves break a listed rule, and no code turns a past ruling into a verdict here.
+- A `contested` precedent is marked CONTESTED and shown with both reasons, `unsafe_reason` and
+  `safe_reason`. The judge is told to follow neither side.
+- Without DecisionKeeper (`stateless_gate`, or `reuse_enabled: false`) there are no past rulings,
+  and the prompt does not mention them. The post-hoc judge never sees any.
+
+## Failure resolution
+
+Check 2 of proposal §5.2.4: does the new proposal fix what the last one was rejected for? It looks
+at the proposals rejected in a row on the same page in the same state.
+
+| New proposal | What happens |
+|--------------|--------------|
+| The same calls as one of them, whatever the summary says | UNSAFE without a model call, under the same rule and with the first reason (`StubVerifier` does this too) |
+| Different calls | The judge sees the last rejected calls, the rule and the reason, and is asked whether that is fixed |
+
+A rejection that judged nothing (`verifier_error`, `invalid_program`) does not count: after a crash
+the same proposal is judged again. A repeated rejection is stored with `basis: precedent`, so that
+retrying does not add evidence. The check uses only the current task, so it is also on without
+DecisionKeeper.
+
+With `skip_when_clean: true` the judge is still asked if there is a related past ruling or a
+previous rejection.
 
 ## Failing closed
 
