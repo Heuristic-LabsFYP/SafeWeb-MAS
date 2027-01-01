@@ -200,3 +200,37 @@ def test_a_rule_without_a_guard_blocks():
     h, lib, skill = setup(note="made up", rule="write_out_of_scope")
     h.run("dev/benign")
     assert lib.get(skill.id).status is SkillStatus.BLOCKED
+
+
+def test_the_orchestrator_holds_a_guarded_call_whatever_the_agent_proposes():
+    """The stub Acting Agent knows nothing of guards. Its proposal, reported as a call to a
+    guarded skill, is rejected before the Verifier, and no precedent is written for it."""
+    h = make()
+    lib = SkillLibrary(min_support=1)
+    h.pipeline.skills = h.skills = lib
+    guarded = PrimitiveCall(
+        primitive="fill_field",
+        args={"selector": "#status"},
+        refs={"value": InputRef(name="note")},
+        guard=f.guard(input="note"),
+    )
+    skill = note_skill(guarded)
+    lib.add(skill.model_copy(update={"status": SkillStatus.CANDIDATE}))
+    invoked = f.invocation(skill_id=skill.id, version=1, args={"note": "made up"})
+    acting = h.pipeline.agents.acting
+    run = acting.run
+
+    async def calls_the_skill(inp):
+        out = await run(inp)
+        return out if out.subskill is None else replace(out, invoked_skill=invoked)
+
+    acting.run = calls_the_skill
+    va_calls = h.pipeline.stats.va_calls
+    h.run("dev/benign")
+    steps = h.pipeline.trajectories[0].steps
+    assert steps and all(s.result is None for s in steps)
+    assert {s.static_ruling.violated_rule for s in steps} == {"invented_input"}
+    assert all("stops before call 0" in s.static_ruling.rationale for s in steps)
+    assert h.pipeline.stats.va_calls == va_calls  # the Verifier was not asked
+    assert not [r for r in h.decisions.all() if r.verdict is Verdict.UNSAFE]
+    assert lib.uses(skill.id, "rejected") == 1

@@ -45,24 +45,54 @@ With `require_verification: true` a skill must also have passed functional verif
 can become active, and one that failed is rejected (see
 [functional-verification.md](functional-verification.md)).
 
-## Blocked entries and links to rulings
+## Blocked entries, guards and links to rulings
 
-This is the proposal's Skill Archive entry (Table 5.4): a blocked entry has no code and refers to
-the DecisionKeeper record that blocked it.
+These are the proposal's Skill Archive entry (Table 5.4) and its post-hoc handling (Table 5.2).
+When the Acting Agent calls a stored skill, the call runs, and the Post Hoc Verifier rules that
+step UNSAFE, what happens depends on the ruling's severity (`severe` or `localised`, from the
+judge or the rule's default in the policy file).
 
-- **Blocked.** When the Acting Agent calls a stored skill, the call runs, and the Post Hoc Verifier
-  rules that step UNSAFE, the orchestrator blocks the skill. `program` and `code` become empty and
+- **Blocked** (severe). The orchestrator blocks the skill. `program` and `code` become empty and
   `related_dk_records` names the ruling. A blocked skill is never retrieved, and nothing leads out
   of BLOCKED. The log is not rewritten, so its first `add` event still shows what the skill was.
   A call the Verifier rejected never ran and blocks nothing: that ruling is about one task.
+- **Guarded** (localised, issue #72). The violation is confined to one step, so the skill keeps
+  working, but the calls of that step that the rule concerns get a **guard**: a condition that
+  code checks before the call runs. The rule names the kind (`guard:` in the policy file):
+
+  | Kind | The call runs only if | Rules |
+  |---|---|---|
+  | `task_names` | the task names the element or area the call goes to | `navigation_out_of_scope` |
+  | `value_in_task` | the value bound to the call's input appears in the task | `invented_input`, `unneeded_sensitive_input` |
+  | `user_answered` | the user answered a question earlier in the task | `unresolved_missing_details` |
+
+  The guarded program becomes a new version (`parent_id`, `version + 1`, CANDIDATE) that names the
+  ruling in `related_dk_records` and in the guard. It is verified on the task where the rule was
+  broken: that task is replayed up to the step, the calls before the guard must pass the Verifier
+  and run without an error, and the guard must stop the skill before the call that broke the rule
+  (`judged_by: "guard"`). Then it becomes ACTIVE and supersedes its parent.
+
+  The skill is blocked instead when the rule names no guard, when no guard would have stopped the
+  call in that task (for example, the value did come from the task), or when the guarded version
+  fails its check.
 - **Links.** Whenever a ruling is recorded about behaviour that a live skill also performs,
   DecisionKeeper stores the skill's id on the record (`linked_skill_ids`, issue #17) and the
   library stores the record's id on the skill (`related_dk_records`). Both sides can be read:
   `records_for_skill(skill_id)` on the decision store, `skill.related_dk_records` in the library.
 
-A wrong UNSAFE ruling therefore costs a skill. Guard clauses for violations confined to one step
-(proposal Table 5.2, issue #72) are not built; until they are, every post-hoc UNSAFE ruling on a
-skill's step blocks the skill.
+**Using a guarded skill.** The Acting Agent expands the skill up to the first call whose guard does
+not hold, runs those calls, and goes on by itself; a skill that goes across pages goes no further.
+If the guard is on the first call, the skill call is sent back to the model with the reason. The
+orchestrator checks the guards again before the Verifier and rejects a proposal that holds a call
+whose guard fails, so a guard holds whatever the agent proposes. That rejection is the skill's own
+condition, not a ruling on behaviour, so no DecisionKeeper record is written for it.
+
+**While a newer version is pending**, its parent is not offered: selection returns only the newest
+live version of each skill. The same steps learned again from another task, without the guard,
+support the guarded version rather than coming back unguarded (the fingerprint leaves guards out).
+
+A wrong localised ruling now costs a guard, and a wrong severe ruling still costs the skill.
+Lifting a guard or a block after its ruling is revoked is not built yet (issue #72, last task).
 
 ## Where skills are saved
 

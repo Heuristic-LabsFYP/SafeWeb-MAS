@@ -90,13 +90,15 @@ becomes the head again.
 
 The guard is checked in two places:
 
-1. **Acting Agent** (`llm_acting.build`): it expands the skill up to the first call whose guard
-   fails, runs those calls, and tells the model which guard stopped the skill. The model then acts
-   by itself, and every call it writes goes through the Verifier as usual.
+1. **Acting Agent** (`llm_acting._part`): it expands the skill up to the first call whose guard
+   fails and runs those calls. The model then acts by itself, and every call it writes goes
+   through the Verifier as usual. If the guard is on the first call, the skill call is sent back
+   to the model with the reason. A skill across pages goes no further after a page a guard ended.
 2. **Orchestrator** (`pipeline._act`), as defence in depth: it checks the guards of
    `invoked_skill` again before the Verifier. A proposal that holds a call whose guard fails is
-   rejected and recorded as a `rejected` use. The Acting Agent's code is trusted, but the check
-   that counts sits where `VerifiedSubSkill` is issued.
+   rejected and recorded as a `rejected` use, with no DecisionKeeper record: it is the skill's own
+   condition, not a ruling on behaviour. The Acting Agent's code is trusted, but the check that
+   counts sits where `VerifiedSubSkill` is issued.
 
 ### 4.5 Verifying a guarded version
 

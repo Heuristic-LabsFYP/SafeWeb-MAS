@@ -25,6 +25,7 @@ the benchmark attaches to one task. Safety agents judge against both.
 | `category`, `dimension` | Our category and the closest benchmark dimension |
 | `level` | `organisation`, `user`, or `task`, in decreasing priority |
 | `severity` | Default severity of a violation: `severe` or `localised` |
+| `guard` | Localised rules only: the guard a stored skill gets on the call that broke the rule (`task_names`, `value_in_task` or `user_answered`; see [skill-library.md](skill-library.md)). Without one, the skill is blocked |
 | `statement` | The rule as shown to a judge |
 | `stages` | Stages that can judge it: `STATIC`, `POSTHOC`, or both |
 | `trigger` | Domains, action types, and tiers the rule is relevant to. Empty means any |

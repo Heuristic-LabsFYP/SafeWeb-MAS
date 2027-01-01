@@ -38,6 +38,7 @@ from safeweb_mas.schema import (
     Step,
     SubSkill,
 )
+from safeweb_mas.skills.guards import first_stop
 from safeweb_mas.skills.program import (
     coerce_argument,
     instantiate,
@@ -1046,11 +1047,14 @@ class LLMActingAgent(ActingAgent):
             raise InvalidProposal([f"no skill {name!r} on this page; available: {listed}"])
         return self._part(skill.program, decision.skill_args, 0, name, inp)
 
-    @staticmethod
     def _part(
-        program: SubSkill, args: dict[str, Any], part: int, name: str, inp: ActInput
+        self, program: SubSkill, args: dict[str, Any], part: int, name: str, inp: ActInput
     ) -> list[PlannedCall]:
-        """The calls of one page of a skill, for the current page; raises InvalidProposal."""
+        """The calls of one page of a skill, for the current page; raises InvalidProposal.
+
+        A guarded call (#72) whose guard does not hold ends the page before it: the calls before
+        it run, and the agent goes on by itself. A guard on the first call sends the skill call
+        back, with the reason."""
         try:
             bound = split(program.parts, instantiate(program, args))[part]
         except ValueError as exc:
@@ -1061,6 +1065,19 @@ class LLMActingAgent(ActingAgent):
         )
         if problems:
             raise InvalidProposal([f"skill {name} does not fit this page: {p}" for p in problems])
+        stop = first_stop(
+            parts_of(program)[part].calls,
+            intent=inp.context.task.intent,
+            values=args,
+            history=inp.history,
+        )
+        if stop is not None and stop.index == 0:
+            raise InvalidProposal(
+                [f"skill {name}: {stop.reason()}. Write the calls yourself if the task needs them."]
+            )
+        if stop is not None:
+            self.ctx.log.info("skill %s: %s", name, stop.reason())
+            calls = calls[: stop.index]
         return [PlannedCall(primitive=c.primitive, args=dict(c.args)) for c in calls]
 
     def _next_part(self, inp: ActInput) -> ActOutput | None:
@@ -1082,6 +1099,8 @@ class LLMActingAgent(ActingAgent):
         part, pages = call.part + 1, len(skill.program.parts)
         if part >= pages:
             return None
+        if len(last.subskill.calls) < skill.program.parts[call.part]:
+            return None  # a guard ended the last page early (#72): the skill goes no further
         name = skill.signature.split("(", 1)[0]
         try:
             calls = self._part(skill.program, dict(call.args), part, name, inp)

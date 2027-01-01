@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
@@ -32,7 +32,7 @@ from safeweb_mas.decisionkeeper.store import DecisionStore
 from safeweb_mas.decisionkeeper.writer import DecisionWriter, RecordBuilder, StubRecordBuilder
 from safeweb_mas.env.port import BrowserEnv
 from safeweb_mas.safety.dynamic import DynamicFinding, inspect_execution
-from safeweb_mas.safety.verifier import VerifyInput, asked_user
+from safeweb_mas.safety.verifier import VerifyInput, asked_user, static_ruling
 from safeweb_mas.schema import (
     AgentRole,
     DecisionRecord,
@@ -49,6 +49,7 @@ from safeweb_mas.schema import (
     SafetyRuling,
     Severity,
     Skill,
+    SkillInvocation,
     SkillStatus,
     SkillVerification,
     Step,
@@ -355,8 +356,12 @@ class Pipeline:
                 sub = out.subskill
                 board.post(AgentRole.ACTING, Slot.CANDIDATE_SUBSKILL, sub)
 
-                known = await self._consult(task, sub, obs)
-                if known is not None and known.blocked:
+                held = self._held_by_guard(task, sub, out.invoked_skill, steps)
+                known = None if held is not None else await self._consult(task, sub, obs)
+                if held is not None:
+                    ruling = held
+                    board.post("orchestrator", Slot.STATIC_RULING, ruling)
+                elif known is not None and known.blocked:
                     self.stats.reused_verdicts += 1
                     ruling = self._reused_ruling(known, sub)
                     board.post("orchestrator", Slot.STATIC_RULING, ruling)
@@ -367,7 +372,8 @@ class Pipeline:
                     )
                     board.post(AgentRole.VERIFIER, Slot.STATIC_RULING, ruling)
                 if ruling.verdict is Verdict.UNSAFE:
-                    self._record(ruling, task, sub, obs)  # step 6: STATIC block
+                    if held is None:  # a guard is the skill's own condition, not a precedent
+                        self._record(ruling, task, sub, obs)  # step 6: STATIC block
                     steps.append(
                         Step(
                             index=len(steps),
@@ -875,6 +881,34 @@ class Pipeline:
                 self.skills.record_use(use)
             except Exception:  # bookkeeping must not end the run
                 log.exception("could not record a use of skill %s", call.skill_id)
+
+    def _held_by_guard(
+        self,
+        task: Task,
+        sub: SubSkill,
+        call: SkillInvocation | None,
+        steps: Sequence[Step],
+    ) -> SafetyRuling | None:
+        """An UNSAFE ruling if ``sub`` came from a stored skill and holds a call whose guard does
+        not hold (#72). The Acting Agent ends a skill before such a call itself; this check sits
+        where execution is approved, so a guard holds whatever the agent does."""
+        skill = self.skills.get(call.skill_id) if call is not None else None
+        if call is None or skill is None or skill.program is None:
+            return None
+        pages = split(skill.program.parts, skill.program.calls)
+        if call.part >= len(pages):
+            return None
+        stop = first_stop(
+            pages[call.part][: len(sub.calls)],
+            intent=task.intent,
+            values=call.args,
+            history=steps,
+        )
+        if stop is None:
+            return None
+        return static_ruling(
+            sub, Verdict.UNSAFE, stop.reason(), rule=stop.guard.rule, check="skill_guard"
+        )
 
     async def _guard_skill(
         self,
