@@ -147,16 +147,17 @@ The orchestrator does this, not an agent: it already holds both stores.
   unchanged.
 - `ruff`, `mypy`, `python -m safeweb_mas.schema.export --check`.
 
-## 7. Decisions needed
+## 7. Decisions (2027-01-01)
 
-- **Q1. Guard conditions.** The three kinds in §4.1, chosen per rule in the policy file, with
-  blocking as the fallback. The alternative, a condition written by the judge model, is more
-  general but cannot be checked as reliably.
-- **Q2. A guard that fails.** Run the calls before the guarded one, then stop (§4.4). The
-  alternative is to refuse the whole skill call and let the agent write all of its calls.
-- **Q3. Verification.** Replay the task where the violation happened and check that the guard stops
-  it (§4.5). The check cannot show the skill still works where it was learned. A guard that never
-  holds makes a skill useless, which the library's retirement (`retire_after`) then removes.
+- **D1. Guard conditions are checked by code.** The three kinds in §4.1, chosen per rule in the
+  policy file, with blocking as the fallback. Not chosen: a condition written by the judge model,
+  which is more general but puts a model in charge of when the step may run.
+- **D2. A guard that fails stops the skill before that call** (§4.4). The calls before it run, and
+  the agent continues by itself. Not chosen: refusing the whole skill call.
+- **D3. A guarded version is verified on the task where the violation happened** (§4.5): the guard
+  must stop it before the call that broke the rule. The check cannot show the skill still works
+  where it was learned. A guard that never holds makes a skill useless, which the library's
+  retirement (`retire_after`) then removes.
 
 ## 8. Risks
 
