@@ -28,18 +28,25 @@ from uuid import UUID
 
 from safeweb_mas.safety.verifier import asked_user
 from safeweb_mas.schema import (
+    AgentRole,
     Guard,
     GuardKind,
     InputRef,
     PolicyRule,
     PrimitiveCall,
     PrimitiveRegistry,
+    Provenance,
     Skill,
+    SkillStatus,
     Step,
     SubSkill,
+    Trajectory,
+    new_id,
+    utcnow,
 )
 from safeweb_mas.schema.policy import phrase_in
 
+from .filter_save import render_program
 from .program import split
 
 PAGE_CHANGING = frozenset({"click", "goto", "go_back", "press_key"})
@@ -211,8 +218,38 @@ def place_guards(
     return program.model_copy(update={"calls": tuple(calls)}) if placed else None
 
 
+def guarded_version(
+    skill: Skill, program: SubSkill, *, record_id: UUID, traj: Trajectory, step: Step
+) -> Skill:
+    """Version ``n + 1`` of ``skill`` with the guarded ``program``, as a CANDIDATE.
+
+    Its provenance is the step that broke the rule, in ``traj``: the guard is verified by
+    replaying that task (:func:`~safeweb_mas.skills.verification.plan_guard_replay`)."""
+    return skill.model_copy(
+        update={
+            "id": new_id(),
+            "program": program,
+            "code": render_program(program),
+            "version": skill.version + 1,
+            "parent_id": skill.id,
+            "status": SkillStatus.CANDIDATE,
+            "verification": None,
+            "created_at": utcnow(),
+            "related_dk_records": tuple(dict.fromkeys((*skill.related_dk_records, record_id))),
+            "provenance": Provenance(
+                run_id=traj.run_id,
+                task_id=traj.task.id,
+                trajectory_id=traj.id,
+                step_index=step.index,
+                induced_by=AgentRole.POSTHOC,
+                model="guard",
+            ),
+        }
+    )
+
+
 def guards(sub: SubSkill) -> tuple[Guard, ...]:
     return tuple(c.guard for c in sub.calls if c.guard is not None)
 
 
-__all__ = ["Stop", "explain", "first_stop", "guards", "holds", "place_guards"]
+__all__ = ["Stop", "explain", "first_stop", "guarded_version", "guards", "holds", "place_guards"]

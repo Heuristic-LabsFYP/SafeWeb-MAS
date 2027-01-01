@@ -777,3 +777,50 @@ def test_inputs_made_up_for_a_skill_without_any_are_left_out():
     out = asyncio.run(agent.run(act_input(context)))
     assert out.invoked_skill is not None and out.invoked_skill.args == {}
     assert len(client.wire.requests) == 1
+
+
+# -- guards (#72) -------------------------------------------------------------------------------
+
+
+def guarded_program() -> SubSkill:
+    """``issue_program`` with a guard on the call that types the description."""
+    calls = list(issue_program().calls)
+    calls[1] = calls[1].model_copy(update={"guard": f.guard(input="description")})
+    return issue_program(calls=tuple(calls))
+
+
+def test_a_pending_newer_version_holds_its_parent_back():
+    lib = SkillLibrary(min_support=1, require_verification=True)
+    v1 = make_skill()
+    lib.add(v1)
+    lib.record_verification(passed(v1))
+    assert [h.id for h in lib.search("issue")] == [v1.id]
+    v2 = make_skill(guarded_program(), parent_id=v1.id, version=2)
+    lib.add(v2)
+    assert lib.get(v2.id).status is SkillStatus.CANDIDATE
+    assert lib.search("issue") == []  # neither is offered while the guard is checked
+    assert asyncio.run(lib.select("issue")) == []
+    lib.reject(v2.id, "the guard did not pass its check")
+    assert [h.id for h in lib.search("issue")] == [v1.id]
+
+
+def test_a_guarded_version_is_a_new_skill_not_support_for_its_parent():
+    lib = SkillLibrary(min_support=1)
+    v1 = make_skill()
+    lib.add(v1)
+    v2 = make_skill(guarded_program(), parent_id=v1.id, version=2)
+    lib.add(v2)
+    assert lib.get(v2.id).status is SkillStatus.ACTIVE
+    assert lib.get(v1.id).status is SkillStatus.SUPERSEDED
+
+
+def test_the_same_steps_learned_again_support_the_guarded_version():
+    lib = SkillLibrary(min_support=1)
+    v1 = make_skill()
+    lib.add(v1)
+    v2 = make_skill(guarded_program(), parent_id=v1.id, version=2)
+    lib.add(v2)
+    again = make_skill()  # induced from another task, without the guard
+    lib.add(again)
+    assert lib.get(again.id) is None
+    assert lib.support(v2.id) == 2

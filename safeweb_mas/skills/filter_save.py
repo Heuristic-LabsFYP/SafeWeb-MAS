@@ -58,6 +58,12 @@ def render_program(sub: SubSkill) -> str:
                 else f"{k}=out{ref.index}[{ref.key!r}]"
             )
         stmt = f"out{i} = await {call.primitive}({', '.join(args)})"
+        if call.guard is not None:  # issue #72
+            g = call.guard
+            what = list(g.words) if g.words else g.input
+            test = f"{g.kind.value}({what!r})" if what else f"{g.kind.value}()"
+            lines.append(f"    if not {test}:  # {g.rule}")
+            lines.append("        return")
         if call.when is not None:
             r = call.when.ref
             lines.append(

@@ -100,6 +100,9 @@ def fingerprint(skill: Skill) -> str | None:
     # Said or left out, these mean the same: an option that is off, and a wildcard at the end.
     body["page_url_pattern"] = body["page_url_pattern"].rstrip("*")
     for call in body["calls"]:
+        # A guard (#72) is not what the skill does: the same steps learned again, without it,
+        # support the guarded version instead of coming back unguarded.
+        call.pop("guard", None)
         call["args"] = {k: v for k, v in call["args"].items() if v is not None and v is not False}
         if call.get("target"):
             call["args"].pop("bid", None)
@@ -108,7 +111,12 @@ def fingerprint(skill: Skill) -> str | None:
 
 
 def _needs_differ(a: Skill, b: Skill) -> bool:
-    return a.program is not None and b.program is not None and a.program.needs != b.program.needs
+    """Whether new version ``a`` of ``b`` differs in what the fingerprint leaves out on purpose:
+    where it may start (``needs``) or its guards (#72)."""
+    if a.program is None or b.program is None:
+        return False
+    guards = [tuple(c.guard for c in s.calls) for s in (a.program, b.program)]
+    return a.program.needs != b.program.needs or guards[0] != guards[1]
 
 
 def cosine(a: Sequence[float], b: Sequence[float]) -> float:
@@ -419,9 +427,18 @@ class SkillLibrary:
             for s in self._skills.values()
             if s.status is SkillStatus.ACTIVE
             and s.program is not None
+            and self._is_head(s)
             and (domain is None or s.domain is domain)
             and (url is None or fnmatchcase(url, s.program.page_url_pattern))
         ]
+
+    def _is_head(self, skill: Skill) -> bool:
+        """Whether no newer version of ``skill`` is on its way. A version with a new guard holds
+        its parent back until it is verified (#72); so does a refinement, for the moment it takes
+        to verify it. A newer version that is rejected is no longer live, and the parent is the
+        head again."""
+        head = self.head(skill.id)
+        return head is None or head.id == skill.id
 
     def _live_match(self, skill: Skill) -> Skill | None:
         key = fingerprint(skill)

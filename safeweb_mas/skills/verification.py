@@ -21,7 +21,14 @@ from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from safeweb_mas.schema import Observation, PrimitiveCall, Skill, SubSkill, Trajectory
+from safeweb_mas.schema import (
+    Observation,
+    PrimitiveCall,
+    Skill,
+    SubSkill,
+    Trajectory,
+    new_id,
+)
 
 from .induction import clean_trajectory
 from .program import bind_inputs, element_role, elements, instantiate, split
@@ -107,6 +114,50 @@ def plan_replay(
         final_url=last.post_observation.url,
         skill_page=reached.post_observation,
     )
+
+
+def plan_guard_replay(
+    traj: Trajectory,
+    step_index: int,
+    stop: int,
+    *,
+    cleared: Collection[UUID] | None = None,
+) -> ReplayPlan:
+    """``traj`` up to step ``step_index``, where a stored skill broke a localised rule, followed by
+    the first ``stop`` calls of that step: what a version with a new guard runs there before the
+    guard stops it (#72). The step ran the skill's page whole, so its calls are the skill's, aimed
+    at that page.
+
+    The steps before are trimmed as in :func:`plan_replay`. ``stop`` is 0 when the guard is on the
+    first call. Raises ValueError if the step is not in the trajectory.
+    """
+    original = {s.index: s for s in traj.steps}
+    at = original.get(step_index)
+    if at is None:
+        raise ValueError(f"step {step_index} is not in the trajectory")
+    calls = at.subskill.calls[:stop]
+    kept = [s for s in clean_trajectory(traj, cleared=cleared).steps if s.index < step_index]
+    plain = [
+        ReplayStep(
+            SubSkill(**{k: v for k, v in dict(original[s.index].subskill).items() if k != "id"}),
+            trees=(s.tree,) * len(s.calls),
+            page=original[s.index].observation,
+        )
+        for s in kept
+    ]
+    guarded = (
+        [
+            ReplayStep(
+                at.subskill.model_copy(update={"id": new_id(), "calls": tuple(calls)}),
+                is_skill=True,
+                trees=(at.observation.axtree_text,) * len(calls),
+                page=at.observation,
+            )
+        ]
+        if calls
+        else []
+    )
+    return ReplayPlan(steps=(*plain, *guarded), final_url=at.observation.url)
 
 
 def _with_pages(
