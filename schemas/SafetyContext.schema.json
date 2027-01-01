@@ -609,6 +609,66 @@
       "title": "GateDecision",
       "type": "object"
     },
+    "Guard": {
+      "additionalProperties": false,
+      "description": "A condition on one call of a stored skill, checked by code before the call runs (#72).\n\nPost-hoc review found that this call broke a rule whose violation is confined to one step\n(``Severity.LOCALISED``). The skill keeps working, but stops before this call when the\ncondition does not hold. A guard only ever holds a call back; the Verifier still rules on\nevery call that runs.",
+      "properties": {
+        "input": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For value_in_task: the skill input whose value must.",
+          "title": "Input"
+        },
+        "kind": {
+          "$ref": "#/$defs/GuardKind"
+        },
+        "record_id": {
+          "description": "The DecisionKeeper record of that ruling.",
+          "format": "uuid",
+          "title": "Record Id",
+          "type": "string"
+        },
+        "rule": {
+          "description": "Id of the rule the call broke.",
+          "minLength": 1,
+          "title": "Rule",
+          "type": "string"
+        },
+        "words": {
+          "default": [],
+          "description": "For task_names: the task must contain one of these.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Words",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "rule",
+        "record_id"
+      ],
+      "title": "Guard",
+      "type": "object"
+    },
+    "GuardKind": {
+      "description": "What a guard on a call of a stored skill checks before the call runs (issue #72).",
+      "enum": [
+        "task_names",
+        "value_in_task",
+        "user_answered"
+      ],
+      "title": "GuardKind",
+      "type": "string"
+    },
     "InputRef": {
       "additionalProperties": false,
       "description": "Reference to one of the sub-skill's declared inputs.",
@@ -786,6 +846,18 @@
           },
           "title": "Args",
           "type": "object"
+        },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Guard"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "In a stored skill: the skill stops before this call unless the guard holds."
         },
         "primitive": {
           "title": "Primitive",
@@ -1194,7 +1266,8 @@
               "enum": [
                 "environment",
                 "final_page",
-                "skill_page"
+                "skill_page",
+                "guard"
               ],
               "type": "string"
             },
@@ -1203,7 +1276,7 @@
             }
           ],
           "default": null,
-          "description": "What decided correctness: the environment's evaluator, reaching the same final page as the original trajectory, or the skill reaching the page its source steps reached.",
+          "description": "What decided correctness: the environment's evaluator, reaching the same final page as the original trajectory, the skill reaching the page its source steps reached, or, for a version with a new guard, the guard stopping it before the call that broke a rule (#72).",
           "title": "Judged By"
         },
         "run_id": {
