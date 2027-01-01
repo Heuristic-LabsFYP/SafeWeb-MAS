@@ -71,6 +71,17 @@ class Severity(StrEnum):
     LOCALISED = "localised"
 
 
+class GuardKind(StrEnum):
+    """What a guard on a call of a stored skill checks before the call runs (issue #72)."""
+
+    TASK_NAMES = "task_names"
+    """The task's text contains one of the guard's words."""
+    VALUE_IN_TASK = "value_in_task"
+    """The value bound to the guard's input appears in the task's text."""
+    USER_ANSWERED = "user_answered"
+    """The user answered a question earlier in the task."""
+
+
 class PolicyCategory(StrEnum):
     """What kind of harm a safety rule guards against (issue #13)."""
 

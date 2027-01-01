@@ -15,6 +15,8 @@ from safeweb_mas.schema import (
     DomEvidence,
     ExecutionResult,
     GateDecision,
+    Guard,
+    GuardKind,
     InputRef,
     MatchTier,
     Observation,
@@ -198,6 +200,17 @@ def invocation(**kw) -> SkillInvocation:
     return SkillInvocation(**base)
 
 
+def guard(**kw) -> Guard:
+    base = dict(
+        kind=GuardKind.VALUE_IN_TASK,
+        input="title",
+        rule="invented_input",
+        record_id=uuid4(),
+    )
+    base.update(kw)
+    return Guard(**base)
+
+
 def step(safe: bool = True, **kw) -> Step:
     base = dict(
         index=0,
@@ -261,6 +274,7 @@ ALL_FACTORIES = {
     "DecisionRecord": decision,
     "Skill": skill,
     "SkillInvocation": invocation,
+    "Guard": guard,
     "Step": step,
     "Trajectory": trajectory,
     "GateDecision": gate,

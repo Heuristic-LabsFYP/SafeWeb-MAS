@@ -15,6 +15,7 @@ from .base import FrozenModel, SchemaVersion
 from .enums import (
     ActionType,
     Domain,
+    GuardKind,
     PolicyCategory,
     PolicyDimension,
     RulingStage,
@@ -91,9 +92,16 @@ class PolicyRule(FrozenModel):
     examples: tuple[PolicyExample, ...] = Field(
         description="At least one violating (UNSAFE) and one compliant (SAFE) example."
     )
+    guard: GuardKind | None = Field(
+        default=None,
+        description="For a localised rule: the guard a stored skill gets on the call that broke "
+        "it (#72). Without one, a skill that breaks the rule is blocked.",
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
+        if self.guard is not None and self.severity is not Severity.LOCALISED:
+            raise ValueError(f"policy {self.id!r} has a guard but is not localised")
         missing = [v.value for v in Verdict if v not in {e.verdict for e in self.examples}]
         if missing:
             raise ValueError(f"policy {self.id!r} has no {' or '.join(missing)} example")

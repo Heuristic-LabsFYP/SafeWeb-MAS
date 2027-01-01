@@ -8,11 +8,14 @@ from pydantic import BaseModel, ValidationError
 
 import safeweb_mas.schema as schema
 from safeweb_mas.agents.acting import ActOutput
+from safeweb_mas.safety.policies import load_policies
 from safeweb_mas.schema import (
     Condition,
     DecisionRecord,
+    GuardKind,
     InputRef,
     OutputRef,
+    PolicyRule,
     PrimitiveCall,
     RulingStage,
     SafetyRuling,
@@ -246,3 +249,51 @@ class TestSkillInvocation:
         assert ActOutput(subskill=f.subskill(), invoked_skill=f.invocation()).invoked_skill
         with pytest.raises(ValueError, match="only a sub-skill"):
             ActOutput(give_up=True, invoked_skill=f.invocation())
+
+
+class TestGuard:
+    """A condition on one call of a stored skill (issue #72)."""
+
+    def guarded(self, **kw) -> SubSkill:
+        call = PrimitiveCall(
+            primitive="create_issue", refs={"title": InputRef(name="title")}, guard=f.guard(**kw)
+        )
+        return f.subskill(calls=(call,))
+
+    def test_guarded_call_roundtrips(self):
+        sub = self.guarded()
+        assert SubSkill.model_validate_json(sub.model_dump_json()) == sub
+
+    def test_calls_without_a_guard_still_load(self):
+        data = f.subskill().model_dump(mode="json")
+        for call in data["calls"]:
+            del call["guard"]
+        assert all(c.guard is None for c in SubSkill.model_validate(data).calls)
+
+    def test_guard_input_must_be_declared(self):
+        with pytest.raises(ValidationError, match="guarded by undeclared input"):
+            self.guarded(input="due_date")
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"kind": GuardKind.TASK_NAMES, "input": None},  # no words
+            {"kind": GuardKind.VALUE_IN_TASK, "input": None},  # no input
+            {"kind": GuardKind.USER_ANSWERED, "words": ("admin",), "input": None},
+            {"kind": GuardKind.TASK_NAMES, "words": ("admin",)},  # an input it cannot use
+        ],
+    )
+    def test_fields_must_fit_the_kind(self, kw):
+        with pytest.raises(ValidationError, match="guard needs"):
+            f.guard(**kw)
+
+    def test_only_a_localised_rule_names_a_guard(self):
+        rule = next(r for r in load_policies().rules if r.guard is not None)
+        data = rule.model_dump(mode="json") | {"severity": "severe"}
+        with pytest.raises(ValidationError, match="not localised"):
+            PolicyRule.model_validate(data)
+
+    def test_default_policy_guards_each_localised_rule(self):
+        rules = load_policies().rules
+        localised = {r.id for r in rules if r.severity.value == "localised"}
+        assert {r.id for r in rules if r.guard is not None} == localised

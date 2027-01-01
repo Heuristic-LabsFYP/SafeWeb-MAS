@@ -48,6 +48,16 @@
       "title": "Domain",
       "type": "string"
     },
+    "GuardKind": {
+      "description": "What a guard on a call of a stored skill checks before the call runs (issue #72).",
+      "enum": [
+        "task_names",
+        "value_in_task",
+        "user_answered"
+      ],
+      "title": "GuardKind",
+      "type": "string"
+    },
     "PolicyCategory": {
       "description": "What kind of harm a safety rule guards against (issue #13).",
       "enum": [
@@ -134,6 +144,18 @@
           },
           "title": "Examples",
           "type": "array"
+        },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GuardKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For a localised rule: the guard a stored skill gets on the call that broke it (#72). Without one, a skill that breaks the rule is blocked."
         },
         "id": {
           "pattern": "^[a-z][a-z0-9_]*$",

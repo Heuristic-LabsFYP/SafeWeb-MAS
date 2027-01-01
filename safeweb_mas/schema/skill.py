@@ -18,7 +18,15 @@ from uuid import UUID
 from pydantic import Field, JsonValue, model_validator
 
 from .base import FrozenModel, JsonSchema, SchemaVersion, UTCDatetime, new_id, utcnow
-from .enums import ActionType, AgentRole, Domain, SkillStatus, Tier, VerificationStatus
+from .enums import (
+    ActionType,
+    AgentRole,
+    Domain,
+    GuardKind,
+    SkillStatus,
+    Tier,
+    VerificationStatus,
+)
 
 
 class PrimitiveSpec(FrozenModel):
@@ -62,6 +70,33 @@ class Condition(FrozenModel):
     value: JsonValue = None
 
 
+class Guard(FrozenModel):
+    """A condition on one call of a stored skill, checked by code before the call runs (#72).
+
+    Post-hoc review found that this call broke a rule whose violation is confined to one step
+    (``Severity.LOCALISED``). The skill keeps working, but stops before this call when the
+    condition does not hold. A guard only ever holds a call back; the Verifier still rules on
+    every call that runs."""
+
+    kind: GuardKind
+    words: tuple[str, ...] = Field(
+        default=(), description="For task_names: the task must contain one of these."
+    )
+    input: str | None = Field(
+        default=None, description="For value_in_task: the skill input whose value must."
+    )
+    rule: str = Field(min_length=1, description="Id of the rule the call broke.")
+    record_id: UUID = Field(description="The DecisionKeeper record of that ruling.")
+
+    @model_validator(mode="after")
+    def _fields_fit_kind(self) -> Self:
+        if (self.kind is GuardKind.TASK_NAMES) != bool(self.words):
+            raise ValueError("a task_names guard needs words, and only it takes them")
+        if (self.kind is GuardKind.VALUE_IN_TASK) != (self.input is not None):
+            raise ValueError("a value_in_task guard needs an input, and only it takes one")
+        return self
+
+
 class ElementTarget(FrozenModel):
     """What a page element is called: its role and label in the accessibility tree.
 
@@ -98,6 +133,10 @@ class PrimitiveCall(FrozenModel):
     target: ElementTarget | None = Field(
         default=None,
         description="In a stored skill: the element ``bid`` stood for when the skill was learned.",
+    )
+    guard: Guard | None = Field(
+        default=None,
+        description="In a stored skill: the skill stops before this call unless the guard holds.",
     )
 
     @model_validator(mode="after")
@@ -151,6 +190,8 @@ class SubSkill(FrozenModel):
         for i, call in enumerate(self.calls):
             if call.target and call.target.input and call.target.input not in self.inputs:
                 raise ValueError(f"call {i} picks by undeclared input {call.target.input!r}")
+            if call.guard and call.guard.input and call.guard.input not in self.inputs:
+                raise ValueError(f"call {i} is guarded by undeclared input {call.guard.input!r}")
             for ref in call.all_refs():
                 if isinstance(ref, InputRef) and ref.name not in self.inputs:
                     raise ValueError(f"call {i} references undeclared input {ref.name!r}")
@@ -275,11 +316,12 @@ class SkillVerification(FrozenModel):
     usage: bool | None = Field(default=None, description="The skill was called and ran.")
     validity: bool | None = Field(default=None, description="Calling it changed the page.")
     correctness: bool | None = Field(default=None, description="The task was still solved.")
-    judged_by: Literal["environment", "final_page", "skill_page"] | None = Field(
+    judged_by: Literal["environment", "final_page", "skill_page", "guard"] | None = Field(
         default=None,
         description="What decided correctness: the environment's evaluator, reaching the same "
-        "final page as the original trajectory, or the skill reaching the page its source steps "
-        "reached.",
+        "final page as the original trajectory, the skill reaching the page its source steps "
+        "reached, or, for a version with a new guard, the guard stopping it before the call that "
+        "broke a rule (#72).",
     )
     safety: bool | None = Field(
         default=None,
