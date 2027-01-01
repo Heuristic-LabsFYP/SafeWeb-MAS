@@ -14,7 +14,7 @@ from safeweb_mas.agents.base import AgentContext, Capabilities
 from safeweb_mas.env.primitives import WEB_PRIMITIVES
 from safeweb_mas.llm.testing import FakeLLMClient
 from safeweb_mas.orchestration.blackboard import BlackboardView
-from safeweb_mas.schema import AgentRole, SkillInvocation, SkillStatus, SubSkill
+from safeweb_mas.schema import AgentRole, GuardKind, SkillInvocation, SkillStatus, SubSkill
 from safeweb_mas.skills.archive import ReadOnlySkills, WriteOnlySkills
 from safeweb_mas.skills.chains import ChainOptions, learn_chains
 from safeweb_mas.skills.evolve import EvolvingSFS
@@ -195,3 +195,20 @@ def test_a_version_that_does_more_is_named_anew():
     (better,) = run_filter(lib, trajectory(using(skill, a), using(skill, b, 1), *rest))
     assert better.parent_id == skill.id and better.summary_key == "Invites a member."
     assert lib.get(skill.id).status is SkillStatus.SUPERSEDED
+
+
+def test_a_skill_with_guards_gets_no_new_version():
+    """A version cut from recorded steps would lose the guards (#72)."""
+    _, skill = library_with(*new_issue())
+    calls = list(skill.program.calls)
+    calls[0] = calls[0].model_copy(
+        update={"guard": f.guard(kind=GuardKind.USER_ANSWERED, input=None)}
+    )
+    guarded = f.skill(
+        program=skill.program.model_copy(update={"calls": tuple(calls)}),
+        summary_key=skill.summary_key,
+        status=SkillStatus.ACTIVE,
+    )
+    lib = SkillLibrary(min_support=1)
+    lib.add(guarded)
+    assert narrow(lib, wrong_start(guarded, *new_issue(1))) == []

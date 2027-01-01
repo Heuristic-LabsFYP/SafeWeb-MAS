@@ -400,3 +400,15 @@ def test_a_refined_version_is_verified_by_replay_and_supersedes_its_parent():
     verifying.record_verification(v)
     assert verifying.get(refined.id).status is SkillStatus.ACTIVE
     assert verifying.get(parent.id).status is SkillStatus.SUPERSEDED
+
+
+def test_a_skill_with_guards_is_not_refined():
+    """A version written from the recovery steps would lose the guards (#72)."""
+    program = issue_program()
+    calls = list(program.calls)
+    calls[1] = calls[1].model_copy(update={"guard": f.guard(input="description")})
+    lib = SkillLibrary(min_support=1)
+    parent = as_skill(program.model_copy(update={"calls": tuple(calls)}))
+    lib.add(parent)
+    traj = scenario(lib, lib.get(parent.id))
+    assert find_targets(traj, ReadOnlySkills(lib), cleared=cleared(traj))[1] == []
