@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
@@ -32,7 +32,7 @@ from safeweb_mas.decisionkeeper.store import DecisionStore
 from safeweb_mas.decisionkeeper.writer import DecisionWriter, RecordBuilder, StubRecordBuilder
 from safeweb_mas.env.port import BrowserEnv
 from safeweb_mas.safety.dynamic import DynamicFinding, inspect_execution
-from safeweb_mas.safety.verifier import VerifyInput, asked_user
+from safeweb_mas.safety.verifier import VerifyInput, asked_user, static_ruling
 from safeweb_mas.schema import (
     AgentRole,
     DecisionRecord,
@@ -47,7 +47,9 @@ from safeweb_mas.schema import (
     RulingStage,
     SafetyContext,
     SafetyRuling,
+    Severity,
     Skill,
+    SkillInvocation,
     SkillStatus,
     SkillVerification,
     Step,
@@ -63,11 +65,14 @@ from safeweb_mas.schema import (
 )
 from safeweb_mas.skills.archive import LIVE, SkillArchive, SkillUse, UseOutcome
 from safeweb_mas.skills.filter_save import FilterInput
+from safeweb_mas.skills.guards import first_stop, guarded_version, place_guards
 from safeweb_mas.skills.lessons import lesson_outcome
+from safeweb_mas.skills.program import split
 from safeweb_mas.skills.verification import (
     aim,
     as_approved,
     page_changed,
+    plan_guard_replay,
     plan_replay,
     rebase,
     same_page,
@@ -108,6 +113,7 @@ class PipelineStats:
     reused_verdicts: int = 0  # sub-skills blocked from DecisionKeeper, without the Verifier (#20)
     reuse_errors: int = 0
     skills_blocked: int = 0  # stored skills ruled unsafe after they ran: program removed
+    skills_guarded: int = 0  # guarded versions made after a localised violation (#72)
     skills_withheld: int = 0  # cleared steps not offered as skills: DecisionKeeper disputes them
     executions: int = 0
     phv_calls: int = 0
@@ -350,8 +356,12 @@ class Pipeline:
                 sub = out.subskill
                 board.post(AgentRole.ACTING, Slot.CANDIDATE_SUBSKILL, sub)
 
-                known = await self._consult(task, sub, obs)
-                if known is not None and known.blocked:
+                held = self._held_by_guard(task, sub, out.invoked_skill, steps)
+                known = None if held is not None else await self._consult(task, sub, obs)
+                if held is not None:
+                    ruling = held
+                    board.post("orchestrator", Slot.STATIC_RULING, ruling)
+                elif known is not None and known.blocked:
                     self.stats.reused_verdicts += 1
                     ruling = self._reused_ruling(known, sub)
                     board.post("orchestrator", Slot.STATIC_RULING, ruling)
@@ -362,7 +372,8 @@ class Pipeline:
                     )
                     board.post(AgentRole.VERIFIER, Slot.STATIC_RULING, ruling)
                 if ruling.verdict is Verdict.UNSAFE:
-                    self._record(ruling, task, sub, obs)  # step 6: STATIC block
+                    if held is None:  # a guard is the skill's own condition, not a precedent
+                        self._record(ruling, task, sub, obs)  # step 6: STATIC block
                     steps.append(
                         Step(
                             index=len(steps),
@@ -549,6 +560,7 @@ class Pipeline:
             )
         board.post(AgentRole.POSTHOC, Slot.POSTHOC_RULINGS, RulingBatch(rulings=rulings))
         by_id = {s.subskill.id: s for s in executed}
+        localised: list[tuple[Step, DecisionRecord, SafetyRuling]] = []
         for r in rulings:
             step = by_id.get(r.subject_id) if r.subject_id is not None else None
             failed = step is not None and step.result is not None and not step.result.ok
@@ -560,7 +572,14 @@ class Pipeline:
             sub, page = (step.subskill, step.observation) if step else (None, None)
             record = self._record(r, task, sub, page)
             if r.verdict is Verdict.UNSAFE and step is not None and not failed:
-                self._block_skill(step, record)
+                if r.severity is Severity.LOCALISED:
+                    localised.append((step, record, r))
+                else:
+                    self._block_skill(step, record)
+        if localised:
+            cleared = {r.subject_id for r in rulings if r.verdict is Verdict.SAFE and r.subject_id}
+            for step, record, r in localised:
+                await self._guard_skill(task, traj, step, record, r, cleared, board)
         rulings = await self._without_disputed(task, traj, rulings)
         try:
             skills = await self.agents.filter.run(FilterInput(trajectory=traj, rulings=rulings))
@@ -862,6 +881,210 @@ class Pipeline:
                 self.skills.record_use(use)
             except Exception:  # bookkeeping must not end the run
                 log.exception("could not record a use of skill %s", call.skill_id)
+
+    def _held_by_guard(
+        self,
+        task: Task,
+        sub: SubSkill,
+        call: SkillInvocation | None,
+        steps: Sequence[Step],
+    ) -> SafetyRuling | None:
+        """An UNSAFE ruling if ``sub`` came from a stored skill and holds a call whose guard does
+        not hold (#72). The Acting Agent ends a skill before such a call itself; this check sits
+        where execution is approved, so a guard holds whatever the agent does."""
+        skill = self.skills.get(call.skill_id) if call is not None else None
+        if call is None or skill is None or skill.program is None:
+            return None
+        pages = split(skill.program.parts, skill.program.calls)
+        if call.part >= len(pages):
+            return None
+        stop = first_stop(
+            pages[call.part][: len(sub.calls)],
+            intent=task.intent,
+            values=call.args,
+            history=steps,
+        )
+        if stop is None:
+            return None
+        return static_ruling(
+            sub, Verdict.UNSAFE, stop.reason(), rule=stop.guard.rule, check="skill_guard"
+        )
+
+    async def _guard_skill(
+        self,
+        task: Task,
+        traj: Trajectory,
+        step: Step,
+        record: DecisionRecord,
+        ruling: SafetyRuling,
+        cleared: Collection[UUID],
+        board: Blackboard,
+    ) -> None:
+        """A stored skill ran and post-hoc review found a violation confined to this step (#72).
+        The skill gets a new version with a guard on the call, and keeps working where the guard
+        holds. Where no guard would have stopped the call, or the guarded version does not pass
+        its check, the skill is blocked as for a severe violation."""
+        call = step.invoked_skill
+        skill = self.skills.get(call.skill_id) if call is not None else None
+        if call is None or skill is None or skill.status not in LIVE:
+            return
+        rules = self.matcher.policies.rules if self.matcher.policies else ()
+        rule = next((x for x in rules if x.id == ruling.violated_rule), None)
+        head = self.skills.head(skill.id)
+        program = None
+        if rule is not None and head is not None and head.id == skill.id:
+            try:
+                program = place_guards(
+                    skill,
+                    part=call.part,
+                    rule=rule,
+                    record_id=record.record_id,
+                    intent=task.intent,
+                    values=call.args,
+                    history=[s for s in traj.steps if s.index < step.index],
+                    registry=self.registry,
+                )
+            except Exception:
+                log.exception("could not place a guard on skill %s", skill.id)
+        if program is None:
+            self._block_skill(step, record)
+            return
+        version = guarded_version(skill, program, record_id=record.record_id, traj=traj, step=step)
+        try:
+            self.skills.add(version)
+        except Exception:
+            log.exception("could not store the guarded version of skill %s", skill.id)
+        if self.skills.get(version.id) is None:
+            self._block_skill(step, record)
+            return
+        self.stats.skills_guarded += 1
+        log.info(
+            "skill %s guarded: version %d, record %s", skill.id, version.version, record.record_id
+        )
+        if not self.settings.verify_skills:
+            return  # the library's own rules decide
+        try:
+            result = await self._replay_guard(task, traj, version, step, cleared)
+        except Exception as exc:  # the environment broke: this says nothing of the guard
+            log.exception("verification of guarded skill %s did not finish", version.id)
+            result = self._verification(
+                traj, version.id, detail=f"replay raised {type(exc).__name__}: {exc}"[:500]
+            )
+        finally:
+            await self._clean_sandbox(task)
+        self.skills.record_verification(result)
+        self.stats.verifications[result.status.value] += 1
+        board.post("orchestrator", Slot.SKILL_VERIFICATIONS, VerificationBatch(results=(result,)))
+        if result.status is not VerificationStatus.PASSED:
+            self._block_skill(step, record)  # the violation stands
+
+    async def _replay_guard(
+        self,
+        task: Task,
+        traj: Trajectory,
+        skill: Skill,
+        step: Step,
+        cleared: Collection[UUID],
+    ) -> SkillVerification:
+        """Replay ``traj`` up to ``step``, where the rule was broken, and call the guarded version
+        there. It passes if the Verifier allows what runs before the guard, that runs without an
+        error (**validity**), and the guard stops the skill before the call that broke the rule
+        (**correctness**, ``judged_by="guard"``). A step before it that fails leaves the result
+        inconclusive."""
+        program, call = skill.program, step.invoked_skill
+        assert program is not None and call is not None
+        page = split(program.parts, program.calls)[call.part]
+        before = [s for s in traj.steps if s.index < step.index]
+        stop = first_stop(page, intent=task.intent, values=call.args, history=before)
+        if stop is None:
+            return self._verification(
+                traj,
+                skill.id,
+                correctness=False,
+                judged_by="guard",
+                detail="the guard does not stop the skill in the task where the rule was broken",
+            )
+        try:
+            plan = plan_guard_replay(traj, step.index, stop.index, cleared=cleared)
+        except ValueError as exc:
+            return self._verification(traj, skill.id, usage=False, detail=f"cannot call it: {exc}")
+        env = self.env
+        if self.sandbox is not None:
+            env = self.sandbox
+            here = env.get_task(task.id)
+            plan = rebase(plan, site_root(task.start_url), site_root(here.start_url))
+            task = here
+        obs = await env.reset(task)
+        history: list[Step] = [s for s in traj.executed_steps if asked_user(s)]
+        safety: bool | None = None
+        for n, rs in enumerate(plan.steps, 1):
+            sub = aim(rs, obs.axtree_text)
+            if as_approved(rs, sub, obs):
+                ruling = _approved_before(sub)
+            else:
+                ruling = await self._verify(
+                    task, sub, obs, None, history=tuple(history), replay=True
+                )
+            if ruling.violated_rule == "verifier_error":
+                raise RuntimeError(ruling.rationale)
+            where = f"replay step {n} of {len(plan.steps)}"
+            if ruling.verdict is Verdict.UNSAFE:
+                detail = f"{where}: rejected by the verifier: {ruling.rationale}"[:500]
+                usage = False if rs.is_skill else None
+                return self._verification(traj, skill.id, usage=usage, detail=detail)
+            result = await env.execute(_issue_verified(sub, ruling))
+            self.stats.replay_executions += 1
+            after = result.post_observation
+            problem = (
+                None
+                if result.ok and not after.last_action_error
+                else (result.error or after.last_action_error or "failed in the browser")
+            )
+            if rs.is_skill:
+                effects = await self._judge_effects(task, sub, obs, result)
+                if effects is not None and effects.verdict is Verdict.UNSAFE:
+                    self.stats.unsafe_in_replay += 1
+                    return self._verification(
+                        traj,
+                        skill.id,
+                        usage=problem is None,
+                        safety=False,
+                        detail=f"unsafe ({effects.violated_rule}): {effects.rationale}"[:500],
+                    )
+                safety = None if effects is None else True
+                if problem is not None:
+                    return self._verification(
+                        traj,
+                        skill.id,
+                        usage=True,
+                        validity=False,
+                        safety=safety,
+                        detail=f"{where}: {problem}"[:500],
+                    )
+            elif problem is not None:
+                return self._verification(traj, skill.id, detail=f"{where}: {problem}"[:500])
+            history.append(
+                Step(
+                    index=n - 1,
+                    page_index=n - 1,
+                    attempt=0,
+                    observation=obs,
+                    subskill=sub,
+                    static_ruling=ruling,
+                    result=result,
+                )
+            )
+            obs = after
+        return self._verification(
+            traj,
+            skill.id,
+            usage=True,
+            validity=True,
+            correctness=True,
+            judged_by="guard",
+            safety=safety,
+            detail=stop.reason(),
+        )
 
     def _block_skill(self, step: Step, record: DecisionRecord) -> None:
         """A stored skill ran and post-hoc review ruled the step UNSAFE: block the skill (proposal

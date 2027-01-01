@@ -58,9 +58,12 @@ def stopped_early(steps: Sequence[Step], at: int, pages: int) -> bool:
 
 
 def _improvable(skills: SkillReader, skill_id: UUID) -> Skill | None:
-    """The skill, if it goes across pages and is the newest version in use."""
+    """The skill, if it goes across pages and is the newest version in use. A skill with guards
+    (#72) is left alone: a version cut from recorded steps would lose them."""
     skill = skills.get(skill_id)
     if skill is None or skill.program is None or skill.status is not SkillStatus.ACTIVE:
+        return None
+    if any(c.guard is not None for c in skill.program.calls):
         return None
     head = skills.head(skill.id)
     return skill if skill.program.parts and head is not None and head.id == skill.id else None

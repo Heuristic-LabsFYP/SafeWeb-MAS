@@ -107,6 +107,8 @@ def find_targets(
         parent = skills.get(call.skill_id)
         if parent is None or parent.program is None or parent.status is not SkillStatus.ACTIVE:
             continue
+        if any(c.guard is not None for c in parent.program.calls):
+            continue  # a version written from the recovery would lose the guards (#72)
         if parent.program.parts:  # a recovery on one page cannot stand in for several
             continue
         head = skills.head(parent.id)

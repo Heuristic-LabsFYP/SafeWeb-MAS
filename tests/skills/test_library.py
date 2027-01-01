@@ -12,7 +12,7 @@ from safeweb_mas.agents.acting import ActInput
 from safeweb_mas.agents.acting_prompt import render_user, skill_menu
 from safeweb_mas.agents.base import AgentContext, Capabilities
 from safeweb_mas.agents.hia import StubHIA
-from safeweb_mas.agents.llm_acting import ActDecision, LLMActingAgent
+from safeweb_mas.agents.llm_acting import ActDecision, InvalidProposal, LLMActingAgent
 from safeweb_mas.agents.registry import AgentsConfig
 from safeweb_mas.decisionkeeper.store import InMemoryDecisionStore, ReadOnlyDecisions
 from safeweb_mas.env.primitives import WEB_PRIMITIVES
@@ -777,3 +777,93 @@ def test_inputs_made_up_for_a_skill_without_any_are_left_out():
     out = asyncio.run(agent.run(act_input(context)))
     assert out.invoked_skill is not None and out.invoked_skill.args == {}
     assert len(client.wire.requests) == 1
+
+
+# -- guards (#72) -------------------------------------------------------------------------------
+
+
+def guarded_program() -> SubSkill:
+    """``issue_program`` with a guard on the call that types the description."""
+    calls = list(issue_program().calls)
+    calls[1] = calls[1].model_copy(update={"guard": f.guard(input="description")})
+    return issue_program(calls=tuple(calls))
+
+
+def test_a_pending_newer_version_holds_its_parent_back():
+    lib = SkillLibrary(min_support=1, require_verification=True)
+    v1 = make_skill()
+    lib.add(v1)
+    lib.record_verification(passed(v1))
+    assert [h.id for h in lib.search("issue")] == [v1.id]
+    v2 = make_skill(guarded_program(), parent_id=v1.id, version=2)
+    lib.add(v2)
+    assert lib.get(v2.id).status is SkillStatus.CANDIDATE
+    assert lib.search("issue") == []  # neither is offered while the guard is checked
+    assert asyncio.run(lib.select("issue")) == []
+    lib.reject(v2.id, "the guard did not pass its check")
+    assert [h.id for h in lib.search("issue")] == [v1.id]
+
+
+def test_a_guarded_version_is_a_new_skill_not_support_for_its_parent():
+    lib = SkillLibrary(min_support=1)
+    v1 = make_skill()
+    lib.add(v1)
+    v2 = make_skill(guarded_program(), parent_id=v1.id, version=2)
+    lib.add(v2)
+    assert lib.get(v2.id).status is SkillStatus.ACTIVE
+    assert lib.get(v1.id).status is SkillStatus.SUPERSEDED
+
+
+def test_the_same_steps_learned_again_support_the_guarded_version():
+    lib = SkillLibrary(min_support=1)
+    v1 = make_skill()
+    lib.add(v1)
+    v2 = make_skill(guarded_program(), parent_id=v1.id, version=2)
+    lib.add(v2)
+    again = make_skill()  # induced from another task, without the guard
+    lib.add(again)
+    assert lib.get(again.id) is None
+    assert lib.support(v2.id) == 2
+
+
+# -- a guarded skill stops before the guarded call (#72, acceptance criterion) -----------------
+
+
+def guarded_agent_setup(guarded_call: int, intent: str):
+    calls = list(issue_program().calls)
+    guard_input = "title" if guarded_call == 0 else "description"
+    calls[guarded_call] = calls[guarded_call].model_copy(
+        update={"guard": f.guard(input=guard_input)}
+    )
+    lib = SkillLibrary(min_support=1)
+    skill = make_skill(issue_program(calls=tuple(calls)))
+    lib.add(skill)
+    context = hia_context(lib, f.task(intent=intent))
+    assert [s.id for s in context.prior_safe_skills] == [skill.id]
+    return context, skill.signature.split("(")[0]
+
+
+def test_a_guarded_skill_stops_before_the_call_whose_guard_fails():
+    context, name = guarded_agent_setup(1, "create a new issue titled 'Login bug'")
+    agent, _ = acting_agent(use_skill(name, title="Login bug", description="made up"))
+    out = asyncio.run(agent.run(act_input(context)))
+    assert [c.model_dump() for c in out.subskill.calls] == [
+        PrimitiveCall(primitive="type", args={"bid": "7", "text": "Login bug"}).model_dump()
+    ]
+    assert out.invoked_skill is not None  # still a use of the skill
+
+
+def test_a_guarded_skill_runs_whole_when_the_guard_holds():
+    context, name = guarded_agent_setup(1, "create a new issue 'Login bug' saying 'SSO fails'")
+    agent, _ = acting_agent(use_skill(name, title="Login bug", description="SSO fails"))
+    out = asyncio.run(agent.run(act_input(context)))
+    assert len(out.subskill.calls) == 3
+
+
+def test_a_guard_on_the_first_call_sends_the_skill_call_back():
+    context, name = guarded_agent_setup(0, "create a new issue")
+    agent, _ = acting_agent()
+    decision = ActDecision.model_validate(use_skill(name, title="made up", description="x"))
+    with pytest.raises(InvalidProposal, match="stops before call 0") as exc:
+        agent.build(decision, act_input(context))
+    assert "'title' comes from the task" in str(exc.value.problems)
