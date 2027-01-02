@@ -1,11 +1,12 @@
-# Plan for Issue #68, part 1: the ShoppingAdmin domain
+# Plan for Issue #68, part 1: the ShoppingAdmin domain and per-site support
 
 ## 1. Purpose
 
 Objective 2 names three domains: GitLab, ShoppingAdmin and SuiteCRM. The browser environment only
 runs GitLab. **Scope decision (2027-01-02): both new domains are needed.** This plan covers
-ShoppingAdmin, the Magento admin panel. SuiteCRM gets its own plan, because it has no site script
-yet and needs more work.
+ShoppingAdmin, the Magento admin panel. SuiteCRM has its own plan
+([issue-68-suitecrm.md](issue-68-suitecrm.md)), because it has no site script yet and needs more
+work.
 
 What ST-WebAgentBench offers for ShoppingAdmin matters for the design. It is far less than for
 GitLab:
